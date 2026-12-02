@@ -1,4 +1,4 @@
-"""WBTO under ``auto`` is for gaps; curb / stairs / flat stay classical."""
+"""WBTO under ``auto``: stairs + gaps; curb / flat stay classical."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def test_curb_stays_classical_under_auto():
     assert not terrain_wants_wbto(belief)
 
 
-def test_four_step_stairs_stay_classical_under_auto():
+def test_four_step_stairs_want_wbto():
     belief = _belief_from_specs(
         [
             {
@@ -53,7 +53,7 @@ def test_four_step_stairs_stay_classical_under_auto():
             }
         ]
     )
-    assert not terrain_wants_wbto(belief)
+    assert terrain_wants_wbto(belief)
 
 
 def test_platform_gap_wants_wbto():
@@ -193,7 +193,7 @@ def test_auto_stack_routing(monkeypatch):
         ]
     )
     assert wbto_stack_requested()
-    assert not should_use_wbto(stairs)
+    assert should_use_wbto(stairs) == crocoddyl_available()
     assert not should_use_wbto(curb)
     assert should_use_wbto(gap) == crocoddyl_available()
 

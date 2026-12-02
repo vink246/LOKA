@@ -2,10 +2,10 @@
 
 Engaged only when ``TERRAIN_STACK`` is ``wbto`` or ``auto``, Crocoddyl is
 importable, the terrain belief warrants it, and the gait has an active world
-goal. Under ``auto``, that means gap-like beliefs (coplanar raised pads / a
-raised→floor→raised trench); curb and stairs stay classical. Under ``wbto``,
-any active belief engages. Otherwise the classical / heuristic plant runs
-unchanged.
+goal. Under ``auto``, that means multi-riser stairs and gap-like beliefs
+(coplanar raised pads / a raised→floor→raised trench); single-pad curbs stay
+classical. Under ``wbto``, any active belief engages. Otherwise the classical
+/ heuristic plant runs unchanged.
 
 Mass / CoM / gear belief edits still write to ``controller.robot.model``; the
 Pinocchio twin used here is built from the MJCF path and is not yet synced

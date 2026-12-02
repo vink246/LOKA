@@ -39,11 +39,12 @@ MIN_TREAD = 0.25
 #: wrench distribution in place of the MPC, upright torso with angular
 #: momentum damping, lateral step adjustment. ``wbto``: Crocoddyl whole-body
 #: FDDP over a contact plan (needs pinocchio+crocoddyl). ``auto``: classical
-#: for flat, curb and stairs; WBTO only for gap-like beliefs (two or more
-#: coplanar raised pads / a raised→floor→raised trench) when the deps are
-#: installed. Read at run time (``--terrain-stack`` on run_loka and the bench
-#: scripts). Classical is the default flat regress stack; use ``auto`` for the
-#: paper vision suite (docs/LOKA.md 4.9).
+#: for flat ground and single raised pads (curbs); WBTO for multi-riser
+#: flights and gap-like beliefs (two or more coplanar raised pads / a
+#: raised→floor→raised trench) when the deps are installed. Read at run time
+#: (``--terrain-stack`` on run_loka and the bench scripts). Classical is the
+#: default flat regress stack; use ``auto`` for the paper vision suite
+#: (docs/LOKA.md 4.9).
 TERRAIN_STACK = "classical"
 TERRAIN_STACK_CHOICES = ("classical", "heuristic", "auto", "wbto")
 
@@ -63,9 +64,12 @@ def classical_stack() -> bool:
 def terrain_wants_wbto(belief: "TerrainBelief") -> bool:
     """Whether ``auto`` should hand this belief to WBTO.
 
-    Paper policy: classical owns curb step-ups and multi-riser stairs (VLM
-    height noise + proprioceptive refine). WBTO owns gap crossings — two or
-    more coplanar raised pads, or a scan that sees raised → floor → raised.
+    Deterministic from the belief only (no task id):
+
+    - **Curb / single pad** — one raised height → classical + refine.
+    - **Stairs** — two or more distinct raised tops → WBTO.
+    - **Gap** — coplanar raised pads or a raised→floor→raised scan → WBTO.
+
     Seed-only stance pads do not count. The forced ``wbto`` stack still takes
     every active belief (see :func:`loka.control.wbto.session.should_use_wbto`).
     """
@@ -76,6 +80,12 @@ def terrain_wants_wbto(belief: "TerrainBelief") -> bool:
         for vol in belief.volumes
         if float(vol.top) >= WBTO_RAISED_TOP and str(vol.source) != "seed"
     ]
+    if not raised:
+        return False
+    tops = {round(float(vol.top), 2) for vol in raised}
+    # Multi-riser flight (or any multi-height declaration).
+    if len(tops) >= 2:
+        return True
     if len(raised) < 2:
         return False
     if _belief_has_gap(belief):
@@ -574,15 +584,15 @@ def auto_wbto_stance_ready(
 ) -> bool:
     """Whether ``auto`` may hand control to WBTO from this stance.
 
-    Defers when the robot is still on the floor (classical takes the first
-    step-up and proprioceptive refine), or when the only support under the
-    soles is a seed ``stance_support`` pad while LLM terrain sits ahead —
-    that usually means vision missed the near pad (gap glitch).
+    Floor stance is allowed: stairs / gap plans often start on flat ground in
+    front of the first riser or while already on a near pad. Refuse only when
+    raised soles rest solely on a seed ``stance_support`` pad while LLM
+    terrain sits ahead (vision missed the near pad).
     """
     feet = np.asarray(feet_xyz, dtype=float).reshape(2, 3)
     sole_z = float(np.median(feet[:, 2]))
     if sole_z < WBTO_RAISED_TOP:
-        return False
+        return bool(soles_match_belief(belief, feet, height_tol=height_tol))
     if not soles_match_belief(belief, feet, height_tol=height_tol):
         return False
     for foot in feet:

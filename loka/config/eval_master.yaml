@@ -5,7 +5,7 @@
 #       --conda-prefix ~/scratch/envs/loka
 #
 # Delta vs the 2026-11-12 run (results/g1_master/11_12_summary.csv):
-#   - controller.terrain_stack: auto  (gap → WBTO; flat/curb/stairs → classical)
+#   - controller.terrain_stack: auto  (stairs/gap → WBTO; flat/curb → classical)
 #   - nav scenes: navigation_photoreal with VLN-CE-like ego cameras
 #   - optional platform_gap terrain task
 # Flat / ablation / model-ladder numbers from 11-12 can be reused; prefer the
@@ -20,7 +20,7 @@
 #       main        low_level, loka, unitree_rl
 #       ablations   loka_raw_telemetry, loka_cost_detector, loka_raw_and_cost
 #       models      3 API models (CPU jobs)
-#   curb, stairs_regular, platform_gap   loka_vision (auto: WBTO on gap only)
+#   curb, stairs_regular, platform_gap   loka_vision (auto: WBTO on stairs/gap)
 #   nav_object_goal, nav_route           loka_vision (photoreal)
 #
 # ~680 CPU units if run end-to-end: 630 stand_push/goto_goal, 30 terrain, 20 nav.

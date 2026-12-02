@@ -1,5 +1,5 @@
-# Final vision pass for the paper: terrain (auto = classical curb/stairs,
-# WBTO on gap) + photoreal navigation.
+# Final vision pass for the paper: terrain (auto = classical curb,
+# WBTO on stairs/gap) + photoreal navigation.
 # Reuse 2026-11-12 flat/ablation/model numbers; only refresh these 50 units.
 #
 # Local smoke (3 seeds) first:

@@ -192,10 +192,11 @@ def test_carve_through_contact_opens_overhang():
     assert belief.height_at([1.05, 0.0]) == 0.0
 
 
-def test_auto_wbto_stance_ready_defers_on_floor_and_seed_only():
+def test_auto_wbto_stance_ready_allows_floor_refuses_seed_only():
     belief = _short_near_gap_belief()
+    # Floor approach with matching flat belief under the soles is OK for WBTO.
     floor_feet = np.array([[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]])
-    assert not auto_wbto_stance_ready(belief, floor_feet)
+    assert auto_wbto_stance_ready(belief, floor_feet)
 
     seed = TerrainBelief()
     seed.set_volumes(
