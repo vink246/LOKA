@@ -32,6 +32,13 @@ FILLS = {"RAW_TELEMETRY_COLUMNS": "<columns>", "GAIT_SAFE_BAND": "<band>"}
 VARIANTS = ("raw_telemetry", "cost_detector", "raw_and_cost")
 
 
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_every_variant_patches_the_shipped_prompt(variant):
+    """Each patch anchor must still occur in the shipped prompt, or every unit of the variant fails."""
+    for style in ("full", "compact"):
+        load_stand_system_prompt(style=style, ablations=_ablations(variant), fills=FILLS)
+
+
 def _ablations(variant: str, **cost_overrides) -> AblationSet:
     resolved = resolve_variant(variant)
     if cost_overrides and "cost_detector" in resolved["params"]:
@@ -369,6 +376,12 @@ def test_session_wording_defaults_are_unchanged():
     assert "|bias|" not in turn and "tracking cost" in turn
     beat = OperatorSession(raw_telemetry=True).build_heartbeat_turn("T", {}, 1.0, "C", period_s=15)
     assert "closing speed" not in beat and "RAW TELEMETRY" in beat
+    assert "active gait goal" in beat and "not the locked directive" in beat
+    assert "camera" not in beat.lower()
+    summary = OperatorSession().build_heartbeat_turn("T", {}, 1.0, "C", period_s=15)
+    assert "active gait goal" in summary and "parsed world xy" in summary
+    assert "camera" not in summary.lower()
+    assert "SELF-ASSIGNED PLAN" in summary
 
 
 def test_cost_runtime_hides_the_residual():

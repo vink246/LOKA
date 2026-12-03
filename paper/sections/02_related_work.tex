@@ -1,77 +1,17 @@
-\section{Related Work and Literature Review}
+\section{Related Work}
 \label{sec:related}
 
-To position LOKA within the current robotics landscape, we analyze related architectures across four primary research domains.
+\subsection{Foundation-Model Interfaces over Classical Control}
+AESOP~\cite{AESOP} pairs a fast anomaly detector with a slow LLM while an MPC keeps quadrotors/vehicles safe during latency, primarily selecting cached fallbacks.
+Hey Robot!~\cite{HeyRobot} rewrites wheeled-navigation MPC \emph{cost weights} from language; SayTap~\cite{SayTap} maps language to contact patterns for a learned quadruped; Code as Policies / Language to Rewards / Eureka~\cite{CodeAsPolicies,Lang2Reward,Eureka} emit code or offline reward programs; REFLECT~\cite{REFLECT} summarizes manipulation logs post-mortem.
 
-\subsection{Slow-Fast Orchestration and Online Fault Recovery}
-\label{sec:related-slowfast}
+LOKA shares AESOP's dual-rate safety idea but diagnoses walking-humanoid model mismatch from inverse-dynamics residuals and identifies continuous belief parameters online.
+Unlike Hey Robot!, MPC/WBC costs stay locked; the allowlist is clamped task/gait setpoints and belief (mass, CoM, friction, gear).
+Unlike SayTap, footholds remain inside a model-based DCM/MPC stack; unlike code-generation systems, free code is forbidden in the balance loop.
 
-Decoupling symbolic cognitive reasoning from reactive physical stabilization has been explored across multiple domains.
-The AESOP framework utilizes a high-frequency anomaly classifier to trigger a slow generative LLM reasoner, relying on an MPC to preserve physical feasibility during the reasoning latency gap on embedded hardware~\cite{AESOP}.
-The REFLECT framework processes multisensory log data into a hierarchical natural language summary to enable an LLM to explain manipulation failures and guide corrective behavior~\cite{REFLECT}.
-While structurally related, REFLECT operates as a post-mortem diagnostic tool for general tasks, whereas LOKA's Telemetry Compressor monitors high-frequency proprioceptive stream inputs to execute online adjustments.
-
-Online parameter modification has been explored in wheeled robotics and autonomous driving.
-For instance, the Hey Robot! framework uses an LLM to modulate objective cost weights based on human preferences for mobile navigation, though it lacks structural awareness of the physical model~\cite{HeyRobot}.
-Similarly, RobotxR1 exposes MPC cost structures and safety margins as online-tunable parameters that a closed-loop reinforcement learning agent alters via language prompts~\cite{RobotxR1}.
-However, RobotxR1 treats the underlying kinematic model as an unchangeable prior.
-LOKA expands this authority by allowing structural modifications to the solver's body model.
-The integration of neuro-symbolic planners, such as Recover, combines explicit rule-based logic with language agents to isolate physical faults~\cite{Recover}.
-LOKA avoids the execution gaps of pure symbolic rule bases by mapping outputs directly into a continuous optimal control loop.
-
-Decoupling processing frequencies has also been applied to vehicle routing and monolithic transformers.
-AsyncDriver implements an asynchronous multi-threaded system to separate high-latency driving reasoning from real-time path planning~\cite{AsyncDriver}.
-In end-to-end foundation policies, Fast-in-Slow (FiS-VLA) builds a unified dual-system policy that embeds high-frequency execution token heads directly inside a larger, low-frequency VLM backbone~\cite{FiS-VLA}.
-LOKA shares these multi-rate design patterns but rejects black-box end-to-end actions, ensuring low-level physical safety by anchoring the fast loop to a mathematically transparent MPC solver.
-
-\subsection{Language-to-Rewards and Code Generation}
-\label{sec:related-code}
-
-The dominant paradigm for bridging foundation models with optimal control relies on generating executable Python code.
-The Eureka and Text2Reward architectures utilize LLMs as automated programmers to search over and debug dense reward functions for reinforcement learning agents~\cite{Eureka, Text2Reward}.
-While highly effective, these frameworks operate strictly as heavy offline synthesis engines requiring thousands of environment rollouts.
-
-For online application, the ASPIRE framework distills successful debugging sessions into a reusable text-based skill library using synchronous programmatic synthesis for manipulation tasks~\cite{ASPIRE}.
-Similarly, the Language to Rewards (L2R) framework translates natural language text descriptors into functional reward scripts optimized in a loop by a MuJoCo MPC~\cite{Lang2Reward}.
-Video2Reward derives reward metrics from target video behaviors for legged robots~\cite{Video2Reward}.
-While expressive, these systems are fundamentally bounded by the autoregressive code generation bottleneck, exposing the system to syntax failures and unrecoverable latency during runtime anomalies.
-LOKA diverges sharply from this line of work by replacing code generation entirely with a strictly typed parameter and model mutation engine.
-
-\subsection{LLM-Guided Feedback Control Loops}
-\label{sec:related-feedback}
-
-A parallel vector of research integrates language models into active feedback control architectures.
-The LLMs-guided Adaptive Compensator utilizes an LLM to dynamically output an error-tracking compensator, verifying the loop via stability criteria on soft and humanoid links~\cite{LLMadaptive}.
-At the joint gain level, the LLM-Controller framework dynamically modulates nonlinear feedback properties while relying on the underlying baseline tracking architecture to preserve local stability~\cite{LLMcontroller}.
-Automated frameworks like ControlAgent and AgenticControl leverage multi-agent language systems to design classical proportional-integral-derivative (PID) layouts by reasoning through phase margins and settling times~\cite{ControlAgent, AgenticControl}.
-
-To bridge optimization with neural safety, architectures such as Never Too Rigid to Reach enforce Lyapunov-constrained reinforcement learning priors to guide virtual model control on flexible arms~\cite{NeverRigid}.
-Furthermore, the Meta-Control architecture synthesizes entirely new control topologies depending on changing operational skills~\cite{MetaControl}.
-LOKA shares the philosophy of leveraging language priors to modulate control characteristics, but shifts the intervention point.
-Rather than operating at the joint-level error feedback or gain layer, LOKA mutates the predictive horizon, task-space priorities, and kinematic assumptions of an online preview optimization engine.
-
-\subsection{Alternative Robot-Language Interface Modalities}
-\label{sec:related-interfaces}
-
-Exposing intermediate control spaces to language models remains a highly active area of study.
-The SayTap framework utilizes binary foot-contact matrices as a structured intermediate interface to map language commands to quadrupedal locomotion policies~\cite{SayTap}.
-OmniVIC couples VLMs with retrieval-augmented generation to continually reconfigure the stiffness and damping properties of a Variable Impedance Controller (VIC), applying explicit force bounds for safety~\cite{OmniVIC}.
-For manipulation, the IROSA framework maps user prompts to the operational parameters of Kernelized Movement Primitives (KMPs) through tool calls, completely isolating the language agent from direct trajectory generation~\cite{IROSA}.
-
-To handle complex contact profiles, the CompliantVLA-adaptor and GenCHiP frameworks inject language-derived force compliance, variable impedance values, and compliance boundaries directly into manipulation matrices to ensure safety during physical interaction~\cite{CompliantVLA, GenCHiP}.
-LOKA generalizes this mapping philosophy to the full-body locomotion of underactuated bipeds, utilizing a structured YAML configuration block to map semantic objectives directly into high-degree-of-freedom tracking priorities.
-Unlike SayTap's contact-matrix interface for quadrupeds~\cite{SayTap}, LOKA exposes \emph{high-level} gait policy knobs (mode, speed, cadence, swing height, heading) while classical capture-point / Raibert logic retains foothold geometry---keeping the QP well-posed.
-
-\subsection{Skill Discovery, Hierarchical MPC, and Where LOKA Competes}
-\label{sec:related-skills}
-
-Unsupervised skill discovery maximizes mutual information or state-space coverage to learn latent skills without task rewards~\cite{DIAYN, LSD, CSD}.
-Language Guided Skill Discovery (LGSD) further steers semantic diversity of the repertoire via LLM prompts~\cite{LGSD}.
-Eureka and related systems evolve reward \emph{code} offline before RL~\cite{Eureka, DrEureka}.
-These methods address \emph{what behaviors exist}; LOKA addresses \emph{how a certified plant continues a mission after a discrete mid-flight change}.
-We deliberately avoid the ``skill discovery'' label for adaptation memory: stored objects are fault-class$\rightarrow$parameter bundles, not $\pi(a{\mid}s,z)$.
-
-On the control side, hierarchical MPC adapts gait frequency and step timing for push recovery and robust walking~\cite{HierarchicalPushMPC, ALIPWalkMPC}, and RL-augmented MPC improves agility~\cite{RLaugmentedMPC}.
-LOKA is complementary: it does not replace step adjustment in the catch window.
-Its comparative advantage appears when (i)~the plant survives but the \emph{mission} fails without retuning (asymmetric payload, operator crouch/limp), (ii)~discrete hardware faults require symbolic belief and limp gait policy after a classical sat-disable / slip reflex, and (iii)~repeat fault classes should need fewer orchestrator turns via immune memory.
-VLM agents with modular skill libraries~\cite{Being0, UniHSI} target long-horizon household interaction; LOKA targets the locomotion immune layer beneath such planners.
+\subsection{Model-Based and Learned Humanoid Locomotion}
+Convex centroidal force MPC and hierarchical whole-body torque/impulse control form the backbone of modern model-based legged locomotion~\cite{DiCarloMPC,KimWBIC,HerzogMomentum}, typically paired with divergent-component-of-motion (DCM) or capture-point reference generators~\cite{EnglsbergerDCM,PrattCapture}.
+LOKA adopts this classical pipeline as its deterministic fast plant and introduces an online semantic-physical identification layer above it (Sections~\ref{sec:method-detector}--\ref{sec:method-scratch}).
+In parallel, domain-randomized reinforcement learning in massively parallel simulation has produced highly capable bipedal policies~\cite{TobinDR,RudinIsaac,RadosavovicHumanoid}, including open-source controllers for the Unitree~G1~\cite{UnitreeRL}.
+Rather than claiming universal superiority over RL, we evaluate against a domain-randomized Unitree~G1 RL baseline to highlight complementary operating regimes: RL excels on friction drops and symmetric joint weakening covered by its training randomization, whereas LOKA recovers zero-shot from severe off-center payloads, high-force lateral shoves under asymmetric loads, and natural-language task directives without retraining.
+Vision-language-action models and generalist humanoid policies~\cite{OpenVLA,GR00T} place foundation models directly inside high-rate visuomotor pathways; LOKA keeps foundation-model inference strictly outside the real-time torque loop.

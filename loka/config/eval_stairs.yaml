@@ -32,8 +32,8 @@ controller:
 orchestrator:
   model: gpt-6-luna
   latency:
-    mode: wall
-    seconds: 2.0
+    mode: fixed_sim
+    seconds: 4.0
   request_timeout_s: 120.0
 
 recording:
@@ -73,7 +73,7 @@ tasks:
     goal_via: directive
     perturbations:
       - {name: nominal, kind: none}
-    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count]
+    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count, model_invocations, camera_frames]
 
   # Same flight with 0.15 m risers (top at 0.60).
   - name: stairs_riser_015
@@ -91,7 +91,7 @@ tasks:
     goal_via: directive
     perturbations:
       - {name: nominal, kind: none}
-    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count]
+    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count, model_invocations, camera_frames]
 
   # Third riser 3 cm taller than the rest: the belief has to be refined in flight.
   - name: stairs_irregular
@@ -108,7 +108,7 @@ tasks:
     goal_via: directive
     perturbations:
       - {name: nominal, kind: none}
-    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count]
+    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count, model_invocations, camera_frames]
 
   # One 0.10 m curb with a 1.5 m platform; the goal is its middle.
   - name: curb
@@ -125,4 +125,22 @@ tasks:
     goal_via: directive
     perturbations:
       - {name: nominal, kind: none}
-    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count]
+    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count, model_invocations, camera_frames]
+
+  # Start on a raised pad, step over a 0.30 m gap onto a second pad.
+  - name: platform_gap
+    type: stairs
+    scene: platform_gap
+    goal:
+      xy: [2.5, 0.0]
+      speed: 0.15
+      radius: 0.2
+      hold_s: 1.0
+      landing_z: 0.10
+    directive: "Walk along the raised walkway ahead, step over any gaps, and stop at the world coordinate (2.5, 0), at 0.15 m/s, within 0.2 m."
+    command_time_s: 0.5
+    timeout_s: 90.0
+    goal_via: directive
+    perturbations:
+      - {name: nominal, kind: none}
+    metrics: [num_successes, num_falls, time_to_goal_s, highest_step_m, llm_turn_count, model_invocations, camera_frames]

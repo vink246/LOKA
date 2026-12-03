@@ -71,6 +71,9 @@ class LokaConfig:
     #: with the camera (``Simulation(camera=...)``).
     enable_vision: bool = bool(_VISION.get("enabled", False))
     vision: EgoCameraSpec = field(default_factory=lambda: EgoCameraSpec.from_config(_VISION))
+    #: Tell the orchestrator the floor texture period (checker / wood tile) for
+    #: metric ranging. Off leaves floor scale to the image alone.
+    prompt_floor_metric: bool = bool(_VISION.get("prompt_floor_metric", True))
     cooldown_s: float = float(_SESSION["cooldown_s"])
     heartbeat_s: float = float(_SESSION["heartbeat_s"])
     telemetry_window_s: float = float(_SESSION["telemetry_window_s"])
@@ -134,6 +137,23 @@ class LokaConfig:
     terrain_fault_on_refined: bool = bool(_TERRAIN.get("fault_on_refined", False))
     terrain_refine_fault_m: float = float(_TERRAIN.get("refine_fault_m", 0.05))
     terrain_fault_cooldown_s: float = float(_TERRAIN.get("fault_cooldown_s", 3.0))
+
+
+def _foot_slip(corner_vel: np.ndarray, planted: np.ndarray) -> float:
+    """Fastest translation of a fully planted foot in the ground plane [m/s].
+
+    The mean of a foot's four corner velocities is its translation; a foot
+    that twists in place while the robot turns moves its corners but not
+    that mean. The fastest corner read 0.37 m/s (0.5 s window) on a nominal
+    turning start and 1.4 on a mu 0.4 floor; foot translation reads 0.04 and
+    0.4, either side of the 0.15 threshold.
+    """
+    feet = [
+        float(np.linalg.norm(corner_vel[4 * leg:4 * leg + 4].mean(axis=0)))
+        for leg in (0, 1)
+        if planted[4 * leg:4 * leg + 4].all()
+    ]
+    return max(feet) if feet else 0.0
 
 
 class LokaRuntime:
@@ -226,6 +246,9 @@ class LokaRuntime:
         self.llm_queue: queue.Queue = queue.Queue()
         self.llm_busy = False
         self.turns: list[dict] = []
+        #: Orchestrator calls dispatched, including any that time out or are
+        #: still in flight when the run ends (``turns`` holds only answered ones).
+        self.llm_invocations = 0
         self._dispatch_sim_t = 0.0
         self._dispatch_wall_t = 0.0
         self.operator_queue: queue.Queue = queue.Queue()
@@ -299,6 +322,24 @@ class LokaRuntime:
         sync_controller_terrain(self.controller, self.loka_state)
         return count
 
+    def _apply_terrain_volume_patch(self) -> None:
+        """Persist WBTO stance / gap repairs into ``loka_state`` volumes."""
+        patch = getattr(self.controller, "_terrain_volume_patch", None)
+        if not patch:
+            return
+        self.controller._terrain_volume_patch = None
+        ensure_terrain_state(self.loka_state)
+        volumes = {}
+        for entry in patch.get("volumes") or []:
+            name = str(entry.get("name", f"vol_{len(volumes)}"))
+            volumes[name] = dict(entry)
+        self.loka_state["volumes"] = volumes
+        if patch.get("bump"):
+            self.loka_state["terrain_version"] = (
+                int(self.loka_state.get("terrain_version", 0)) + 1
+            )
+        sync_controller_terrain(self.controller, self.loka_state)
+
     def _process_terrain_events(self, now: float) -> None:
         """Drain the controller's terrain events: refine the belief or raise a fault.
 
@@ -326,11 +367,21 @@ class LokaRuntime:
                     self.note_search_result(result.note)
                     if self.log is not None:
                         self.log.note(result.note, sim_time=now)
+                    # Proprioceptive confirmation lets ``auto`` hand off to WBTO
+                    # after classical takes the first step onto raised ground.
+                    self.controller._wbto_proprio_version = int(
+                        self.loka_state.get("terrain_version", 0)
+                    )
                     if (
                         self.config.terrain_fault_on_refined
                         and abs(result.error_m) > self.config.terrain_refine_fault_m
                     ):
                         self._raise_terrain_fault(record, now, result.note)
+                elif result.kind == "skipped":
+                    if result.note:
+                        print(f"[LOKA] {result.note} at t={now:.2f}s")
+                        if self.log is not None:
+                            self.log.note(result.note, sim_time=now)
                 elif result.kind == "unexplained":
                     self._raise_terrain_fault(record, now, result.note)
             elif kind == "early_contact":
@@ -361,6 +412,9 @@ class LokaRuntime:
         self._last_terrain_fault_t = now
         record["note"] = note
         self._terrain_fault = record
+        from loka.agent.terrain_state import allow_terrain_rewrite
+
+        allow_terrain_rewrite(self.loka_state)
         print(f"[LOKA] terrain fault at t={now:.2f}s: {note}")
         if self.log is not None:
             self.log.note(f"terrain fault: {note}", sim_time=now)
@@ -657,11 +711,10 @@ class LokaRuntime:
             )
         spec = self.config.vision
         block = format_compact_vision_block if self.compact else format_vision_block
-        self.vision_block = block(
-            spec,
-            nominal_camera_pose(self.sim.model),
-            floor_cell_size(self.sim.model),
+        floor_cell = (
+            floor_cell_size(self.sim.model) if self.config.prompt_floor_metric else None
         )
+        self.vision_block = block(spec, nominal_camera_pose(self.sim.model), floor_cell)
         ablations = self.config.ablations
         if ablations.hide_residual:
             self.vision_block = self.vision_block.replace(
@@ -792,6 +845,7 @@ class LokaRuntime:
             return False
         user_content, vision = self._vision_request(user_content)
         self.llm_busy = True
+        self.llm_invocations += 1
         self.active_session = session
         self._pending_user_content = user_content
         self._pending_dispatch_reason = reason
@@ -1076,11 +1130,9 @@ class LokaRuntime:
             sim.data.qfrc_actuator[:nv],
         )
         planted = self.controller.planted_mask()
-        tang = np.linalg.norm(
-            (contact_jac @ sim.robot_qvel).reshape(-1, 3)[:, :2],
-            axis=1,
-        )
-        slip = float(tang[planted].max()) if np.any(planted) else 0.0
+        corner_vel = (contact_jac @ sim.robot_qvel).reshape(-1, 3)[:, :2]
+        tang = np.linalg.norm(corner_vel, axis=1)
+        slip = _foot_slip(corner_vel, planted)
         self._sample_friction_ratio(tang, planted, load.forces)
         tel = self.controller.telemetry
         self.effort_observer.is_walking = bool(tel is not None and tel.walking)
@@ -1130,6 +1182,7 @@ class LokaRuntime:
         sync_controller_terrain(self.controller, self.loka_state)
 
         self._control_step()
+        self._apply_terrain_volume_patch()
         self.belief_search.tick()
 
         frame = self._frame()

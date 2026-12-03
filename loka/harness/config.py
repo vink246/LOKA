@@ -29,13 +29,15 @@ OFFSCREEN_MAX = (1920, 1080)
 class ControllerSpec:
     config: str = "loka/config/g1.yaml"
     stack: str = "legacy_dcm"
+    #: Terrain-mode plant: classical | heuristic | auto | wbto (see loka.control.terrain).
+    terrain_stack: str = "classical"
 
 
 @dataclass
 class OrchestratorSpec:
     model: str = "gpt-5.4-mini"
     latency_mode: str = "fixed_sim"
-    latency_s: float = 2.0
+    latency_s: float = 4.0
     request_timeout_s: float = 120.0
     #: openai, anthropic or local. None routes by model name and the registry.
     provider: str | None = None
@@ -117,6 +119,12 @@ class TaskSpec:
                 return item
         raise KeyError(f"Task {self.name!r} has no perturbation {name!r}")
 
+    @property
+    def baseline_names(self) -> list[str] | None:
+        """The suite baselines this task runs (``baselines:``); None runs them all."""
+        names = self.raw.get("baselines")
+        return None if names is None else [str(name) for name in names]
+
     def to_dict(self) -> dict[str, Any]:
         payload = {
             "name": self.name,
@@ -145,6 +153,8 @@ class SuiteConfig:
     run_dir: Path | None = None
     unit: str | None = None
     ablation_config: str | None = None
+    #: Plot sets: name -> baselines drawn together. Empty draws every baseline at once.
+    plot_groups: dict[str, list[str]] = field(default_factory=dict)
 
     def task(self, name: str) -> TaskSpec:
         for item in self.tasks:
@@ -169,6 +179,7 @@ class SuiteConfig:
             "controller": {
                 "config": self.controller.config,
                 "stack": self.controller.stack,
+                "terrain_stack": self.controller.terrain_stack,
             },
             "orchestrator": self.orchestrator.to_dict(),
             "recording": {
@@ -195,6 +206,8 @@ class SuiteConfig:
             payload["unit"] = self.unit
         if self.ablation_config is not None:
             payload["ablation_config"] = self.ablation_config
+        if self.plot_groups:
+            payload["plot_groups"] = {name: list(items) for name, items in self.plot_groups.items()}
         return payload
 
     def orchestrator_for(self, baseline: BaselineSpec | str) -> OrchestratorSpec:
@@ -242,6 +255,22 @@ def _stand_push_perturbation(raw: dict[str, Any], task_name: str) -> Perturbatio
         kind="mass",
         params={"body": body, "delta_kg": delta},
     )
+
+
+def _check_navigate(name: str, data: dict[str, Any]) -> None:
+    from loka.scene_props import load_scene
+
+    if not str(data.get("instruction") or "").strip():
+        raise ValueError(f"Task {name!r} (navigate) needs an instruction")
+    if not data.get("scene"):
+        raise ValueError(f"Task {name!r} (navigate) needs a scene")
+    if not load_scene(str(data["scene"])):
+        raise ValueError(f"Task {name!r} scene {data['scene']!r} places no props")
+    for leg in data.get("route") or []:
+        if not isinstance(leg, dict) or len(leg.get("xy") or []) != 2:
+            raise ValueError(f"Task {name!r} route entries need xy: [x, y]")
+        if str(leg.get("keep_on", "")).lower() not in ("left", "right"):
+            raise ValueError(f"Task {name!r} route entries need keep_on: left or right")
 
 
 def _parse_task(raw: Any) -> TaskSpec:
@@ -296,6 +325,8 @@ def _parse_task(raw: Any) -> TaskSpec:
             raise ValueError(f"Task {name!r} needs goal.xy")
         if "timeout_s" not in data:
             raise ValueError(f"Task {name!r} needs timeout_s")
+        if kind == "navigate":
+            _check_navigate(name, data)
     return TaskSpec(
         name=name,
         type=str(kind),
@@ -445,7 +476,7 @@ def _parse_orchestrator(raw: Any) -> OrchestratorSpec:
     spec = OrchestratorSpec(
         model=str(data.get("model", "gpt-5.4-mini")),
         latency_mode=str(latency.get("mode", "fixed_sim")),
-        latency_s=float(latency.get("seconds", 2.0)),
+        latency_s=float(latency.get("seconds", 4.0)),
         request_timeout_s=float(data.get("request_timeout_s", 120.0)),
         provider=None if data.get("provider") is None else str(data["provider"]),
         prompt_style=str(data.get("prompt_style", "full")),
@@ -476,10 +507,17 @@ def _parse_orchestrator(raw: Any) -> OrchestratorSpec:
 def parse_suite(raw: dict[str, Any]) -> SuiteConfig:
     ensure_registered()
     data = _mapping(raw, "suite")
+    from loka.control.terrain import TERRAIN_STACK_CHOICES
+
     controller = dict(data.get("controller") or {})
     stack = str(controller.get("stack", "legacy_dcm"))
     if stack not in STACK_NAMES:
         raise ValueError(f"Unknown controller stack {stack!r}. Known: {STACK_NAMES}")
+    terrain_stack = str(controller.get("terrain_stack", "classical"))
+    if terrain_stack not in TERRAIN_STACK_CHOICES:
+        raise ValueError(
+            f"Unknown terrain_stack {terrain_stack!r}. Known: {', '.join(TERRAIN_STACK_CHOICES)}"
+        )
     config_path = str(controller.get("config", "loka/config/g1.yaml"))
     orchestrator = _parse_orchestrator(data.get("orchestrator"))
     ablation_config = data.get("ablation_config")
@@ -498,6 +536,20 @@ def parse_suite(raw: dict[str, Any]) -> SuiteConfig:
     tasks = [_parse_task(item) for item in tasks_raw]
     if len({item.name for item in tasks}) != len(tasks):
         raise ValueError("duplicate task names")
+    known = {item.name for item in baselines}
+    for task in tasks:
+        names = task.baseline_names
+        if names is not None:
+            unknown = [name for name in names if name not in known]
+            if unknown or not names:
+                raise ValueError(f"Task {task.name!r} baselines {unknown or names} are not suite baselines")
+    plot_groups = {}
+    for group, names in dict(data.get("plot_groups") or {}).items():
+        names = [str(name) for name in names or ()]
+        unknown = [name for name in names if name not in known]
+        if unknown or not names:
+            raise ValueError(f"plot_groups.{group} baselines {unknown or names} are not suite baselines")
+        plot_groups[_check_name(group, "plot group")] = names
     num_trials = int(data.get("num_trials", 1))
     if num_trials < 1:
         raise ValueError("num_trials must be >= 1")
@@ -520,7 +572,9 @@ def parse_suite(raw: dict[str, Any]) -> SuiteConfig:
         init_noise=init_noise,
         log_hz=log_hz,
         workers=workers,
-        controller=ControllerSpec(config=config_path, stack=stack),
+        controller=ControllerSpec(
+            config=config_path, stack=stack, terrain_stack=terrain_stack
+        ),
         orchestrator=orchestrator,
         recording=_parse_recording(data.get("recording")),
         baselines=baselines,
@@ -529,6 +583,7 @@ def parse_suite(raw: dict[str, Any]) -> SuiteConfig:
         run_dir=None if not run_dir else Path(run_dir),
         unit=None if unit is None else str(unit),
         ablation_config=ablation_config,
+        plot_groups=plot_groups,
     )
 
 
@@ -566,6 +621,22 @@ def apply_cli_overrides(config: SuiteConfig, args: Any) -> SuiteConfig:
         if missing:
             raise ValueError(f"Unknown --baselines names: {missing}")
         baselines = [by_name[name] for name in baseline_filter]
+    kept = {item.name for item in baselines}
+    pruned = []
+    for task in tasks:
+        names = task.baseline_names
+        if names is None:
+            pruned.append(task)
+            continue
+        names = [name for name in names if name in kept]
+        if names:
+            pruned.append(TaskSpec(task.name, task.type, {**task.raw, "baselines": names}, task.perturbations, task.metrics))
+    tasks = pruned
+    plot_groups = {
+        group: [name for name in names if name in kept]
+        for group, names in config.plot_groups.items()
+        if any(name in kept for name in names)
+    }
 
     num_trials = config.num_trials
     if getattr(args, "num_trials", None) is not None:
@@ -618,6 +689,7 @@ def apply_cli_overrides(config: SuiteConfig, args: Any) -> SuiteConfig:
         run_dir=run_dir,
         unit=unit,
         ablation_config=config.ablation_config,
+        plot_groups=plot_groups,
     )
 
 

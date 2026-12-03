@@ -25,8 +25,11 @@ from loka.harness.metrics import (
     max_push_force_n,
     num_falls,
     num_successes,
+    camera_frames,
+    model_invocations,
     path_efficiency,
     path_length_m,
+    route_followed,
     success,
     time_to_goal_s,
     wall_time_to_goal_s,
@@ -146,7 +149,7 @@ def test_recording_follows_the_yaml_unless_a_flag_is_set():
 
 
 def test_goto_plot_is_one_figure_per_perturbation(tmp_path: Path):
-    from loka.harness.plots import _panel_values, plot_run
+    from loka.harness.plots import _panel_values, _walk_speeds, plot_run
 
     rows = [
         {
@@ -179,6 +182,11 @@ def test_goto_plot_is_one_figure_per_perturbation(tmp_path: Path):
     times, _time_err = _panel_values(rows, ["low_level", "loka"], "time_to_goal_s", "mean")
     assert times[0] == pytest.approx(10.0)
     assert np.isnan(times[1])
+    rows[0]["goal_speed"] = rows[1]["goal_speed"] = 0.15
+    rows.append({**rows[0], "baseline": "unitree_rl", "walk_speed": 0.25})
+    goal_speed, speeds = _walk_speeds(rows, ["low_level", "loka", "unitree_rl"])
+    assert goal_speed == pytest.approx(0.15)
+    assert speeds == {"low_level": 0.15, "loka": 0.15, "unitree_rl": 0.25}
     stats = {
         "conditions": [
             {
@@ -266,6 +274,21 @@ def test_metrics_from_stored_episode():
     assert fell(episode) == 0.0
     assert path_length_m(episode) == pytest.approx(1.0)
     assert path_efficiency(episode) == pytest.approx(1.0)
+    # A 1 m path to the centre of a 0.2 m goal region; its edge is 0.8 m away.
+    bounded = _episode(outcome="success", goal_xy=[1.0, 0.0], goal_radius=0.2)
+    assert path_efficiency(bounded) == pytest.approx(0.8)
+    # 3 m in 20 s with 4 cm of side sway per 0.8 s gait cycle, logged at 100 Hz.
+    t = np.arange(0.0, 20.0 + 1e-9, 0.01)
+    sway = np.column_stack([0.15 * t, 0.04 * np.sin(2.0 * np.pi * t / 0.8), np.full_like(t, 0.78)])
+    swaying = EpisodeData(
+        directory=Path("."),
+        metadata={"outcome": "success", "goal_xy": [3.0, 0.0], "goal_radius": 0.0},
+        timeseries={"pelvis_xyz": sway, "t": t},
+    )
+    raw = float(np.sum(np.linalg.norm(np.diff(sway[:, :2], axis=0), axis=1)))
+    assert raw > 3.4
+    assert path_length_m(swaying) == pytest.approx(3.0, abs=0.03)
+    assert 0.99 < path_efficiency(swaying) <= 1.0
     missed = _episode(outcome="timeout", fell=True, t_first_fall=1.5, goal_xy=[1.0, 0.0], wall_s=9.0)
     assert success(missed) == 0.0
     assert num_successes(missed) == 0.0
@@ -278,6 +301,70 @@ def test_metrics_from_stored_episode():
     assert max_push_force_n([survived, toppled]) == 4.0
     early = _episode(fell=True, fell_before_push=True, push_force_n=2.0)
     assert max_push_force_n([early]) == 0.0
+
+
+def test_navigation_suite_parses():
+    suite = load_suite_yaml(REPO_ROOT / "loka" / "config" / "eval_navigation.yaml")
+    assert [b.type for b in suite.baselines] == ["loka", "navila"]
+    assert {t.type for t in suite.tasks} == {"navigate"}
+    assert len(list(iter_units(suite))) == 2 * 2 * 5
+    with pytest.raises(ValueError, match="instruction"):
+        parse_suite(
+            {
+                "baselines": ["loka"],
+                "tasks": [
+                    {
+                        "name": "nav",
+                        "type": "navigate",
+                        "scene": "navigation",
+                        "goal": {"xy": [1.0, 0.0]},
+                        "timeout_s": 10.0,
+                        "perturbations": [{"name": "nominal", "kind": "none"}],
+                        "metrics": ["num_successes"],
+                    }
+                ],
+            }
+        )
+
+
+def test_route_followed_by_side():
+    # Walk +x past a landmark at (1, 0) while 0.5 m to its left: it is on the right.
+    t = np.arange(0.0, 20.0 + 1e-9, 0.01)
+    x = 0.15 * t
+    y = 0.5 * np.exp(-((x - 1.0) ** 2) / 0.2)
+    pelvis = np.column_stack([x, y, np.full_like(t, 0.78)])
+
+    def episode(keep_on, outcome="success"):
+        return EpisodeData(
+            directory=Path("."),
+            metadata={"outcome": outcome, "route": [{"xy": [1.0, 0.0], "keep_on": keep_on}]},
+            timeseries={"pelvis_xyz": pelvis, "t": t},
+        )
+
+    assert route_followed(episode("right")) == 1.0
+    assert route_followed(episode("left")) == 0.0
+    assert route_followed(episode("right", outcome="timeout")) is None
+    assert route_followed(_episode(outcome="success")) is None
+
+
+def test_model_invocations_and_camera_frames():
+    assert model_invocations(_episode(model_invocations=7, llm_turn_count=6)) == 7.0
+    assert model_invocations(_episode(llm_turn_count=6)) is None
+    assert camera_frames(_episode(camera_frames=0)) == 0.0
+
+
+def test_prop_contacts_debounce():
+    from loka.harness.tasks import PropContacts
+
+    sim = Simulation(props={"box": 1}, static_props=())
+    sim.reset()
+    sim.props.spawn("box", 0.25, 0.0, 0.0)
+    contacts = PropContacts(sim, gap_s=0.5)
+    for _ in range(int(0.3 / sim.config.control_dt)):
+        sim.step()
+        contacts.update(sim)
+    assert contacts.total == 1
+    assert list(contacts.onsets) == ["box_0"]
 
 
 def test_intervals():

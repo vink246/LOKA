@@ -277,6 +277,12 @@ EARLY_CONTACT_MIN_S = 0.30
 OBSTRUCTION_N = 40.0
 OBSTRUCTION_MIN_S = 0.05
 OBSTRUCTION_MAX_S = 0.70
+#: A load that pushes up with ``|F_xy| <= OBSTRUCTION_FLOOR_RATIO * F_z`` is
+#: the floor: a ground reaction inside its friction cone (mu 1.0, 0.4 on the
+#: low-friction floor), from a scuff, a late lift-off or an early landing. Those
+#: read 1.0-1.3 on obstacle-free walks; a foot hitting a prop or riser side on
+#: is pushed sideways (ratio 2 to 10) or not up at all.
+OBSTRUCTION_FLOOR_RATIO = 1.5
 #: Position feedback folded into the CoM velocity reference of a
 #: quasi-static stair step [1/s], and its cap [m/s].
 QS_POSITION_GAIN = 3.0
@@ -356,6 +362,10 @@ class LocomotionController:
         self._stabilizer: DCMStabilizer | None = None
         #: Terrain the controller believes in. Empty is the flat-floor controller.
         self.terrain = TerrainBelief()
+        #: Optional Crocoddyl whole-body session for gaps / multi-step stairs.
+        from loka.control.wbto.session import WbtoSession
+
+        self._wbto = WbtoSession(self)
         import mujoco
 
         self._leg_body_ids = {
@@ -507,6 +517,25 @@ class LocomotionController:
         self._height_ref = None
         self._knee_heights = np.zeros(1)
         self._knee_table = np.zeros((1, 2))
+        if getattr(self, "_wbto", None) is not None:
+            self._wbto.reset()
+
+    def seed_support_from_soles(self, qpos: np.ndarray, qvel: np.ndarray) -> None:
+        """Set the flat support height to where the soles currently rest.
+
+        After the plant places the robot on a raised pad, an empty terrain
+        belief would otherwise treat the soles as airborne (they sit above
+        ``config.ground_height``) and the stand QP collapses. Seeding only
+        the support plane — not terrain volumes — keeps stairs, curbs and
+        gaps for the orchestrator to declare.
+        """
+        self.robot.update(qpos, qvel)
+        heights = np.asarray(
+            self.robot.data.site_xpos[self.robot.contact_site_ids][:, 2], dtype=float
+        )
+        z = float(np.median(heights))
+        self._ground_height = z
+        self._leg_z[:] = z
 
     # -- references -------------------------------------------------------
 
@@ -806,7 +835,8 @@ class LocomotionController:
 
         Read from the leg's joint torques (see contact_estimate), on any
         belief, flat or not. One event per swing. Late swing is left to the
-        touchdown logic, where load is the landing itself.
+        touchdown logic, where load is the landing itself, and a load that
+        looks like the floor (``OBSTRUCTION_FLOOR_RATIO``) is not an obstruction.
         """
         last = self._last_gait
         if last is None or not last.walking or not last.swing.active:
@@ -817,6 +847,9 @@ class LocomotionController:
             return
         load = self.foot_load[leg]
         if float(np.linalg.norm(load)) <= OBSTRUCTION_N:
+            return
+        up = float(load[2])
+        if up > 0.0 and float(np.hypot(load[0], load[1])) <= OBSTRUCTION_FLOOR_RATIO * up:
             return
         key = (int(self.gait.step_index), leg)
         if key == self._obstruction_key:
@@ -920,8 +953,13 @@ class LocomotionController:
         cfg = self.config
         robot = self.robot
         qvel_arr = np.asarray(qvel, dtype=float)
-
+        # Kinematics + loads before WBTO so engage gates and proprio events see
+        # this tick's sole positions (sense_proprioception already ran).
         robot.update(qpos, qvel)
+        # Gaps / multi-step stairs: optional whole-body FDDP takeover.
+        if self._wbto.maybe_step(qpos, qvel, started) and self._wbto.torque is not None:
+            return self._wbto.torque
+
         dynamics = robot.dynamics(qvel_arr)
 
         base_quat = np.asarray(qpos[3:7], dtype=float)

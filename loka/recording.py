@@ -99,9 +99,10 @@ def _render_clip_worker(job: dict) -> None:
     import mujoco
 
     if job.get("recipe"):
-        from loka.scene_props import build_plant_model
+        from loka.scene_props import build_plant_model, see_through_walls
 
         model, _ = build_plant_model(job["recipe"])
+        see_through_walls(model)
     else:
         model = mujoco.MjModel.from_xml_path(job["model_path"])
     from loka.viz import hide_foot_contact_markers
@@ -304,19 +305,40 @@ class OverviewCamera:
         }
 
 
+def _scale_scene_lights(model, scale: float | None) -> None:
+    """Dim (or boost) headlight + world lights for presentation renders."""
+    if scale is None or abs(float(scale) - 1.0) < 1e-6:
+        return
+    s = float(scale)
+    model.vis.headlight.ambient[:] = np.clip(model.vis.headlight.ambient * s, 0.0, 1.0)
+    model.vis.headlight.diffuse[:] = np.clip(model.vis.headlight.diffuse * s, 0.0, 1.0)
+    model.vis.headlight.specular[:] = np.clip(model.vis.headlight.specular * s, 0.0, 1.0)
+    model.vis.rgba.haze[:3] = np.clip(model.vis.rgba.haze[:3] * s, 0.0, 1.0)
+    for i in range(model.nlight):
+        model.light_ambient[i] = np.clip(model.light_ambient[i] * s, 0.0, 1.0)
+        model.light_diffuse[i] = np.clip(model.light_diffuse[i] * s, 0.0, 1.0)
+        model.light_specular[i] = np.clip(model.light_specular[i] * s, 0.0, 1.0)
+
+
 def _render_session_worker(job: dict) -> None:
     """Child-process entry: replay plant snapshots from the overview camera."""
     prepare_offscreen_env()
     import mediapy as media
     import mujoco
 
-    from loka.scene_props import apply_snapshot, build_plant_model
+    from loka.scene_props import apply_snapshot, build_plant_model, see_through_walls
     from loka.viz import hide_foot_contact_markers
 
     with open(job["frames_path"], "rb") as handle:
         snapshots = pickle.load(handle)
     model, _ = build_plant_model(job["recipe"])
+    alpha = job.get("wall_alpha")
+    if alpha is None:
+        see_through_walls(model)
+    else:
+        see_through_walls(model, alpha=float(alpha))
     hide_foot_contact_markers(model)
+    _scale_scene_lights(model, job.get("light_scale"))
     width, height = int(job["width"]), int(job["height"])
     model.vis.global_.offwidth = max(int(model.vis.global_.offwidth), width)
     model.vis.global_.offheight = max(int(model.vis.global_.offheight), height)
@@ -348,13 +370,23 @@ class SessionRecorder:
     renders the mp4 in a spawned offscreen process after the run.
     """
 
-    def __init__(self, sim, path: str | Path, camera: OverviewCamera) -> None:
+    def __init__(
+        self,
+        sim,
+        path: str | Path,
+        camera: OverviewCamera,
+        *,
+        wall_alpha: float | None = None,
+        light_scale: float | None = None,
+    ) -> None:
         if camera.fps <= 0:
             raise ValueError(f"Recording fps must be positive, got {camera.fps}")
         self.sim = sim
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.camera = camera
+        self.wall_alpha = wall_alpha
+        self.light_scale = light_scale
         self.frame_interval = 1.0 / float(camera.fps)
         self.next_frame_time = float(sim.data.time)
         self._snapshots: list[dict] = []
@@ -396,6 +428,8 @@ class SessionRecorder:
             "width": int(cam.width),
             "height": int(cam.height),
             "view": cam.free_camera(),
+            "wall_alpha": self.wall_alpha,
+            "light_scale": None if self.light_scale is None else float(self.light_scale),
         }
         ctx = mp.get_context("spawn")
         proc = ctx.Process(target=_render_session_worker, args=(job,))
