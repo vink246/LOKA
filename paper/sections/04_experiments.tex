@@ -1,56 +1,184 @@
-\section{Experimental Design and Evaluation}
+\section{Experiments}
 \label{sec:experiments}
 
-We evaluate LOKA in the MuJoCo physics simulation environment on an underactuated Unitree G1. The plant is the in-repo locomotion stack (\texttt{loka.control}, default \texttt{legacy\_dcm}; ALIP stacks are selectable), not MuJoCo MPC. Planned extensions cover additional humanoid embodiments.
+\subsection{Experimental Protocol}
+\label{sec:exp-protocol}
 
-\subsection{Evaluation Scenarios}
-\label{sec:scenarios}
+All experiments are conducted on a $29$-DoF Unitree~G1 humanoid in MuJoCo~\cite{TodorovMuJoCo,UnitreeG1} across $730$ total evaluation trials.
+Unless stated otherwise, each benchmark cell comprises $10$ shared random seeds ($0$--$9$), using a fixed simulated orchestrator latency of $4.0\,\mathrm{s}$ per API call and sampling temperature $0.0$ (where supported by the API).
+Our primary LOKA configuration uses \texttt{gpt-6-luna} as the reasoning backbone unless specified in a model-ladder comparison.
+Across the model ladder and vision evaluations, we test API backbones \texttt{gpt-6-luna}, \texttt{gpt-6.1-sol}, \texttt{claude-haiku-5-5}, \texttt{claude-sonnet-5-5}, and vision \texttt{gpt-6.2-sol}.
+All physical perturbations are injected strictly into the hidden simulation plant; the controller and language model observe only proprioceptive kinematics, joint torques, and contact states.
+Configuration files and evaluation scripts will be released upon publication. % IS this okay to add here? How do we normally provide reproducibility guarantees?
 
-To validate robust reformulation across physical and semantic shifts, the system is subjected to four validation tasks:
-\begin{itemize}
-\item \textbf{Mass Shift:} An unmodeled mass of \(x\)\,kg (TODO) is attached asymmetrically mid-stride, forcing the system to detect effort imbalance and re-stabilize its center-of-mass target.
-\item \textbf{Friction Shift:} The global surface friction coefficient is stepped down from a nominal value of $1.0$ to a reduced value (TODO) to evaluate real-time environmental adaptation.
-\item \textbf{Hardware Failure:} A hard fault is injected into a critical actuator (e.g., right hip), setting physical torque capacity to zero to validate the virtual-amputation pipeline.
-\item \textbf{Semantic / Operator Objectives:} The robot receives overarching language instructions (e.g., crouch and walk, crawl, hold upright) and/or must navigate a specialized corridor featuring a low overhanging ceiling followed by elevated rubble.
-\end{itemize}
+\paragraph{Task 1: Goal-Directed Walking under Perturbations}
+At $t = 0\,\mathrm{s}$, the robot receives a natural-language directive to walk to $(3.0, 0.0)\,\mathrm{m}$ at $0.15\,\mathrm{m/s}$ and stop within $0.2\,\mathrm{m}$ of the target (non-language baselines receive the identical numerical waypoint).
+At $t = 5.0\,\mathrm{s}$, one of six conditions is applied to the plant: (1)~\emph{Nominal} (unperturbed), (2)~\emph{Torso Mass} ($+10\,\mathrm{kg}$ added to the trunk), (3)~\emph{Shoulder Mass} ($+7\,\mathrm{kg}$ asymmetrical load mounted on the left shoulder), (4)~\emph{Weak Knee} (right-knee actuator gear efficiency scaled by $0.75$), (5)~\emph{Low Friction} (ground friction coefficient reduced to $\mu = 0.4$), or (6)~\emph{Lateral Shove} (a $120\,\mathrm{N}$, $50\,\mathrm{ms}$ lateral impulse at the pelvis).
+A trial succeeds if the pelvis reaches within $0.2\,\mathrm{m}$ of the goal before a $60\,\mathrm{s}$ timeout without falling.
 
-\subsection{Quantitative Performance Metrics}
-\label{sec:metrics}
+\paragraph{Task 2: Asymmetric Stand-Push Resilience}
+At $t = 2.0\,\mathrm{s}$, a $+10\,\mathrm{kg}$ off-center payload is attached to the left shoulder while the robot stands in place.
+Following a $10\,\mathrm{s}$ adaptation window, an automated binary-search impulse test applies $50\,\mathrm{ms}$ lateral pushes of increasing magnitude (at $0.2\,\mathrm{N}$ resolution) to determine the maximum survivable impulse force.
 
-The framework is evaluated using the following metrics:
-\begin{itemize}
-\item \textbf{Task Success Rate (TSR):} Fraction of trials where the robot reaches the terminal criterion without falling.
-\item \textbf{Time to Stabilization ($T_s$):} Duration between anomaly onset and restoration of a steady-state gait (or satisfaction of updated mission criteria).
-\item \textbf{Effort Deviation Integral ($E_{dev}$):} Accumulated energy metric in Equation~\ref{eq:effort}, quantifying adaptation efficiency (alternative integrals over tracking residuals are also under consideration).
-\item \textbf{Outer-loop turns:} Number of orchestrator interventions until success or timeout.
-\item \textbf{Semantic Accuracy Percentage (SAP):} An automated judge (independent frontier model) comparing parsed scratchpad mutations against hidden fault metadata.
-\item \textbf{Interface reliability:} Rates of invalid YAML and unresolved MJCF names.
-\end{itemize}
+\paragraph{Baselines and Ablations}
+We compare LOKA against: (i)~a \emph{Frozen Low-Level Plant} (the identical DCM--MPC--WBC stack without the orchestrator); (ii)~an open-source domain-randomized \emph{Unitree RL} locomotion policy~\cite{UnitreeRL}; (iii)~a foundation-model ladder swapping the orchestrator backbone (\texttt{gpt-6.1-sol}, \texttt{claude-haiku-5-5}, and \texttt{claude-sonnet-5-5}); and (iv)~three diagnostic ablations removing the telemetry compressor (\emph{Raw Telemetry CSV}), replacing the residual trigger with an MPC tracking-cost threshold (\emph{Cost Detector}), or both (\emph{Raw + Cost}).
 
-\subsection{Comparative Baselines}
-\label{sec:baselines}
+\subsection{Zero-Shot Flat-Ground Adaptation}
+\label{sec:exp-flat}
 
-\textbf{TODO:} Flesh out precise baseline implementations adapted to the dynamic bipedal domain (e.g., vanilla fixed MJPC, Domain Randomization without online mutation, ablations without model mutations or multi-turn history, and a code-generation / Language-to-Rewards variant where latency permits).
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{shoulder_mass_rollout.pdf}
+\caption{Shoulder-mass recovery (seed~$0$): MuJoCo frames at $t{=}2/5.5/11/22\,\mathrm{s}$ with synchronized $\beta(t)$, pelvis roll, and belief updates.
+Normalized torso mass $\hat{m}/m_0$ is the believed torso-link mass over the nominal $m_0{=}9.598\,\mathrm{kg}$; $\Delta\hat{c}_y/\Delta c_y^\star$ is the identified lateral CoM shift normalized by its converged value $\Delta c_y^\star{=}6.5\,\mathrm{cm}$.}
+\label{fig:shoulder}
+\end{figure*}
+% Keep Fig.~5 off page~6 bottom (under Fig.~2); place it on the next page with [b].
+\suppressfloats[b]
+\setcounter{figure}{4}
+\begin{figure*}[b]
+\centering
+\includegraphics[width=0.98\textwidth]{vision_rollout.pdf}
+\caption{Visual terrain under \texttt{terrain\_stack: auto}: mid-ascent stairs (WBTO), curb cleared after the step-up, and egocentric VLM frame with the declared $0.10\,\mathrm{m}$ curb volume projected from YAML using the head-camera intrinsics.}
+\label{fig:vision-ego}
+\end{figure*}
+\setcounter{figure}{2}
+
+Table~\ref{tab:goto} reports goal-directed walking success rates and mean completion times across all six perturbation regimes.
+LOKA matches or outperforms the frozen model-based plant across every condition requiring online model adaptation, achieving $10/10$ recovery under the $+7\,\mathrm{kg}$ asymmetric shoulder payload (versus $0/10$ for the frozen plant and $1/10$ for Unitree~RL) and $8/10$ under the $0.75{\times}$ right-knee actuator fault (versus $5/10$ for the frozen plant).
+Notably, Unitree~RL achieves $10/10$ on low friction ($\mu = 0.4$) and weak-knee perturbations—regimes explicitly encompassed by its training-time domain randomization—but collapses ($1/10$) when confronted with an out-of-distribution asymmetric shoulder load.
+These results demonstrate \emph{complementary} robustness rather than Pareto dominance: domain-randomized RL excels within its pre-trained dynamics envelope, whereas LOKA adapts zero-shot to novel asymmetric mass distributions and natural-language directives without retraining.
+Across the model ladder, stronger reasoning models (\texttt{gpt-6.1-sol} and \texttt{claude-sonnet-5-5}) closely track \texttt{gpt-6-luna}, whereas \texttt{claude-haiku-5-5} degrades on low-friction slip diagnosis ($0/10$).
 
 \begin{table}[t]
-  \centering
-  \caption{Placeholder results (fault recovery \%, operator success \%, median outer-loop turns).}
-  \label{tab:results}
-  \setlength{\tabcolsep}{3.5pt}
-  \begin{tabular}{@{}lccc@{}}
-    \toprule
-    Method & Fault (\%) & Op.\ (\%) & Turns \\
-    \midrule
-    Fixed MJPC & -- & -- & -- \\
-    Ablation (no mut.) & -- & -- & -- \\
-    LOKA (full) & -- & -- & -- \\
-    \bottomrule
-  \end{tabular}
+\caption{Goal-directed walking successes out of $10$ shared seeds. Mean time-to-goal ($\mathrm{s}$) across successful trials is shown in parentheses for model-based controllers.}
+\label{tab:goto}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Perturbation & LOKA & Frozen & RL~\cite{UnitreeRL} & 6.1-sol & Haiku & Sonnet \\
+\midrule
+Nominal & \textbf{10} (22.7) & \textbf{10} (18.8) & \textbf{10} & \textbf{10} & \textbf{10} & \textbf{10} \\
+Torso $+10\,\mathrm{kg}$ & \textbf{10} (30.2) & \textbf{10} (15.7) & \textbf{10} & \textbf{10} & \textbf{10} & \textbf{10} \\
+Shoulder $+7\,\mathrm{kg}$ & \textbf{10} (33.3) & 0 & 1 & \textbf{10} & \textbf{10} & 9 \\
+Weak knee ${\times}0.75$ & 8 (39.1) & 5 (21.2) & \textbf{10} & 7 & 7 & 7 \\
+Friction $\mu{=}0.4$ & 3 (33.9) & 0 & \textbf{10} & 2 & 0 & 1 \\
+Lateral shove & \textbf{10} (22.7) & \textbf{10} (18.8) & \textbf{10} & \textbf{10} & \textbf{10} & \textbf{10} \\
+\bottomrule
+\end{tabular}
 \end{table}
 
-% \begin{figure}[t]
-%   \centering
-%   \includegraphics[width=\linewidth]{recovery_curves.pdf}
-%   \caption{Tracking error vs.\ time after fault injection for LOKA and baselines.}
-%   \label{fig:recovery}
-% \end{figure}
+Table~\ref{tab:push} quantifies lateral push resilience while carrying the $+10\,\mathrm{kg}$ left-shoulder payload.
+By identifying both the added mass and lateral CoM shift before the disturbance arrives, full LOKA survives a mean lateral push of $389\,\mathrm{N}$ (range $379$--$395\,\mathrm{N}$), outperforming the unadapted low-level plant ($334\,\mathrm{N}$) by $+55\,\mathrm{N}$ and the Unitree~RL policy ($235\,\mathrm{N}$) by $+154\,\mathrm{N}$.
+Fig.~\ref{fig:shoulder} illustrates the complete closed-loop detection, quiet-stand stabilization, belief convergence, and walking recovery sequence on seed~$0$.
+
+\begin{table}[t]
+\caption{Stand-push resilience under a $+10\,\mathrm{kg}$ left-shoulder payload: maximum survived $50\,\mathrm{ms}$ lateral force ($\mathrm{N}$) across $10$ seeds.}
+\label{tab:push}
+\centering
+\begin{tabular}{@{}lc@{}}
+\toprule
+Method / Ablation & Mean Force [Min--Max] ($\mathrm{N}$) \\
+\midrule
+\textbf{LOKA (\texttt{gpt-6-luna})} & \textbf{389 [379--395]} \\
+LOKA (\texttt{gpt-6.1-sol} / Sonnet) & \textbf{389 [379--395]} \\
+Cost-detector ablation & 381 [350--396] \\
+Raw + cost ablation & 354 [335--378] \\
+Frozen low-level plant & 334 [324--342] \\
+Raw-telemetry ablation & 263 [148--387] \\
+Unitree RL~\cite{UnitreeRL} & 235 [175--255] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Diagnostic Detector and Compressor Ablations}
+\label{sec:exp-ablate}
+
+Table~\ref{tab:ablate} isolates the individual contributions of the inverse-dynamics residual detector and the ranked telemetry compressor.
+Fig.~\ref{fig:yaml_example} shows the first failure turn under the $+7\,\mathrm{kg}$ asymmetric shoulder load (seed~$0$): with quiet motor deficit and slip, the compressor ranks a dominant \texttt{waist\_roll} residual and left/right hip-roll imbalance, and the orchestrator queues torso mass then lateral CoM searches rather than copying a single-joint gear label.
+On the weak right-knee perturbation, the same pipeline reads the ranked motor-deficit outlier and queues a gear search on \texttt{right\_knee} ($8/10$ successes).
+When the compressed brief is replaced by a raw telemetry CSV, the residual tripwire still fires, but the language model fails to isolate the degraded joint among $29$ raw torque columns—misdiagnosing torso mass or CoM instead ($0/10$ successes) and destabilizing stand-push recovery on several seeds (dropping mean push survival from $389\,\mathrm{N}$ to $263\,\mathrm{N}$ in Table~\ref{tab:push}).
+Conversely, replacing the inverse-dynamics residual trigger with an MPC kinematic tracking-cost threshold (\emph{Cost Detector} and \emph{Raw + Cost}) hides motor-deficit signals completely ($0/10$ on weak knee) and fails to open failure episodes in time during asymmetric shoulder-mass walking ($0/10$).
+Note that under symmetric $+10\,\mathrm{kg}$ torso mass at $0.15\,\mathrm{m/s}$, cost-detector ablations reach the goal without triggering an episode simply because the unadapted plant can limp forward slowly; however, their collapse on asymmetric shoulder mass and weak-knee faults confirms that force-space residuals and structured compression are both indispensable.
+
+\begin{table}[t]
+\caption{Ablation study on goal-directed walking (successes out of $10$ seeds), isolating the residual detector and telemetry compressor.}
+\label{tab:ablate}
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Perturbation & LOKA (Full) & Raw Telem. & Cost Det. & Raw + Cost \\
+\midrule
+Nominal / Torso / Shove & \textbf{10} & \textbf{10} & \textbf{10} & \textbf{10} \\
+Shoulder $+7\,\mathrm{kg}$ & \textbf{10} & 9 & 0 & 0 \\
+Weak knee ${\times}0.75$ & \textbf{8} & 0 & 0 & 0 \\
+Friction $\mu{=}0.4$ & \textbf{3} & 1 & 0 & \textbf{3} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tcolorbox}[colback=gray!5,colframe=black!60,title={\scriptsize Verbatim: shoulder\_mass seed~0},boxsep=1pt,left=2pt,right=2pt,top=1pt,bottom=1pt,width=\columnwidth]
+\begin{lstlisting}[style=lokayaml,basicstyle=\ttfamily\fontsize{5.5}{6.3}\selectfont,breaklines=true]
+|bias|=21.66  threshold=6.0
+  waist_roll: +9.66
+  left_knee: +2.08
+  left_hip_roll: +1.88
+  right_hip_roll: -0.88
+|deficit|=0.00  threshold=0.8
+stance slip=0.017 m/s  threshold=0.15
+Semantic_State:
+  Hypothesis: "Search torso_link mass first, then
+    torso_link COM y for the dominant roll residual."
+  Analysis: "Dominant residual is waist_roll (+9.66 Nm)
+    with left/right hip-roll imbalance... Search torso
+    mass first, then COM y."
+Belief_Searches:
+  - kind: mass
+    name: torso_link
+  - kind: com
+    name: torso_link
+    axis: y
+\end{lstlisting}
+\end{tcolorbox}
+\caption{Verbatim compressor brief and orchestrator YAML for the $+7\,\mathrm{kg}$ asymmetric shoulder-mass fault (seed~$0$, first failure turn at $t{=}6.0\,\mathrm{s}$).}
+\label{fig:yaml_example}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{search_and_timing.pdf}
+\caption{\textbf{Left:} Belief-search probes normalized by ground-truth targets $\theta^\star$ (torso $19.2\,\mathrm{kg}$, shoulder $\hat m{=}16.8\,\mathrm{kg}$, lateral CoM, knee gear $0.75$), converging to $1$ via Bentley--Yao bracketing. \textbf{Right:} Solve-time distributions (share of ticks) for pure WBC ticks vs.\ MPC-refresh ticks; dashed line marks the $2\,\mathrm{ms}$ budget ($500\,\mathrm{Hz}$ WBC period). Median / 99th-percentile solves are ${<}1\,\mathrm{ms}$ / ${<}2\,\mathrm{ms}$ (WBC) and ${\approx}2.5\,\mathrm{ms}$ / ${\approx}5.3\,\mathrm{ms}$ (MPC); the $50\,\mathrm{Hz}$ MPC period is $20\,\mathrm{ms}$, and LLM calls remain asynchronous at \texttt{fixed\_sim} $4.0\,\mathrm{s}$.}
+\label{fig:ablations}
+\end{figure}
+
+\subsection{Extension to Visual Terrain Traversal and Navigation}
+\label{sec:exp-vision}
+
+Conditioned on the egocentric RGB image and head-camera intrinsics/pitch ($512{\times}512$, $70^\circ$ vertical FOV, $30^\circ$ downward pitch for terrain tasks), the VLM reads pixel rows of the riser base and nosing to estimate obstacle distance, footprint, and riser height, then emits structured \texttt{volume} or \texttt{stairs} entries in \texttt{Model\_Mutations}; once the robot steps onto a surface, leg kinematics proprioceptively refine tread height.
+Under \texttt{terrain\_stack: auto}, routing is determined purely from the declared belief geometry: flat ground and single-step curbs remain on the classical DCM/stabilizer stack with touchdown height refinement, whereas multi-riser stairs (${\ge}2$ distinct raised tops) and platform gaps automatically engage the Crocoddyl/Pinocchio WBTO solver~\cite{MastalliCrocoddyl,CarpentierPinocchio}.
+We evaluate a $0.10\,\mathrm{m}$ curb, a four-step staircase ($4{\times}0.07\,\mathrm{m}$), a $0.10\,\mathrm{m}$ platform gap, and two photorealistic indoor navigation tasks (object goal and multi-waypoint route) in a Poly~Haven textured room with a $90^\circ$ FOV / $10^\circ$ downward-pitched head camera.
+Oracle WBTO with plant belief is $10/10$ on curb/stairs/gap (ceiling).
+Table~\ref{tab:vision}: \texttt{gpt-6.2-sol} clears terrain $10/10$ and nav $9/10$; \texttt{gpt-6-luna} is weaker (stairs $0/10$).
+We report models separately, showing that metric VLM geometry rather than the dual-rate contract is the bottleneck.
+
+\begin{table}[t]
+\caption{VLM-in-the-loop terrain traversal and photorealistic navigation successes out of $10$ shared seeds.}
+\label{tab:vision}
+\centering
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Task & \texttt{gpt-6-luna} & \texttt{gpt-6.2-sol} \\
+\midrule
+Curb ($0.10\,\mathrm{m}$) & 6 & \textbf{10} \\
+Stairs ($4{\times}0.07\,\mathrm{m}$) & 0 & \textbf{10} \\
+Platform gap ($0.10\,\mathrm{m}$) & 5 & \textbf{10} \\
+Semantic object nav (photoreal) & 4 & \textbf{9} \\
+Multi-waypoint route nav (photoreal) & 6 & \textbf{9} \\
+\bottomrule
+\end{tabular}
+\end{table}

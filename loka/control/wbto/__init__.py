@@ -8,7 +8,8 @@ with the solver's Riccati gains.
 
 Needs ``pinocchio`` and ``crocoddyl``. When those are missing, or when
 ``TERRAIN_STACK`` is ``classical`` / ``heuristic``, nothing here runs.
-``TERRAIN_STACK=auto`` engages this stack for any non-trivial raised belief.
+``TERRAIN_STACK=auto`` engages this stack only for multi-riser / gap-like
+beliefs (``terrain_wants_wbto``); single-pad curbs stay classical.
 See :mod:`loka.control.wbto.session`.
 """
 

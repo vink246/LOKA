@@ -125,3 +125,34 @@ These fit the current split. None of them is what the gait does for a large head
 | Tread-by-tread footstep plans (one foot per tread, as on Atlas and HRP-4; or step-to) | The classical stack uses step-over, with distance-scaled swing time and lateral step adjustment, and climbs with it. It is skipped while the walk is stopping, so a goal on a tread is not overshot. In the heuristic stack it is off (`STAIR_TREAD_STEPS`, `STAIR_GAIT`): with that stack's fixed 0.5 s swing, every two-tread, two-riser swing (0.6 m and 0.2 m) came out too fast, and step-to stalled on its zero-progress joining step. Snapping the cruise stride onto treads did better there (0.42 m against 0.21 m and 0.13 m). |
 | A. Criminisi, I. Reid and A. Zisserman, *Single view metrology*, IJCV 40(2), 2000 | Heights measured from one image given the camera geometry. The orchestrator's prompt applies the simplest case to stairs: the bottom edge and the nosing of a riser are the same distance ahead, so with the camera height and pitch their two image rows give the riser height (docs/LOKA.md Section 4.9.4). With the G1 head camera one row is about 0.6 cm of riser at 0.7 to 1.6 m. |
 | A. De Luca and R. Mattone, ICRA 2005; S. Haddadin et al., IEEE TRO 2017; F. Flacco et al., Humanoids 2016 | Residual-based contact estimation from joint torques. `FootLoadEstimator` fits each foot's six-axis wrench to the residual of that leg's six rows of the equation of motion: belief inverse dynamics including rotor armature, minus motor-current torque and passive torque. Rows of joints resting on a stop are dropped. Both stacks use it for contact and touchdown sensing; the runtime uses it for the effort residual. |
+
+---
+
+## Cited works for the IROS paper
+
+Companion digest for the conference rewrite. Roles: `contrast` (differentiate), `build-on` (cite as foundation), `baseline` (eval), `tooling` (solver/sim/stats).
+
+| Work | Venue | Gist | Role |
+|---|---|---|---|
+| J. Di Carlo et al., *Dynamic locomotion in the MIT Cheetah 3 through convex MPC* | IROS 2018 | Condensed convex force MPC over a single rigid body. | `build-on` — our 50 Hz centroidal MPC. |
+| D. Kim et al., *Highly dynamic quadruped locomotion via WBIC + MPC* | arXiv 2019 | Split: MPC forces, faster WBC torques. | `build-on` — our 500 Hz whole-body QP. |
+| A. Herzog et al., *Momentum control with hierarchical inverse dynamics* | Auton. Robots 2016 | Contact / posture / swing on a torque humanoid. | `build-on` — WBC task set (we use one weighted QP). |
+| J. Englsberger et al., *Capture point / DCM walking* | IROS 2011/2013; TRO 2015 | DCM recursion and 3D vertical reference. | `build-on` — gait planner / terrain VRP. |
+| J. Pratt et al., *Capture point* | Humanoids 2006 | Next-step capture placement. | `build-on` — clamped foothold nudge. |
+| R. Featherstone, *Rigid Body Dynamics Algorithms* | Springer 2008 | Recursive Newton–Euler / articulated-body algorithms. | `build-on` — belief inverse dynamics for residuals. |
+| A. De Luca & R. Mattone; S. Haddadin et al.; F. Flacco et al. | ICRA 2005; TRO 2017; Humanoids 2016 | Residual-based collision / contact estimation. | `build-on` — effort residual used for *model* mismatch, not only collisions. |
+| J. L. Bentley & A. C.-C. Yao, *Unbounded searching* | IPL 1976 | Expanding bracket then binary search. | `build-on` — belief-parameter identification. |
+| J. Wei et al., *Chain-of-thought*; S. Yao et al., *ReAct*; M. Nye et al., *Scratchpads* | NeurIPS 2022; ICLR 2023; arXiv 2021 | Elicit multi-step reasoning and intermediate state. | `build-on` — orchestrator CoT / persistent plan. |
+| R. Sinha et al., *AESOP* | RSS 2024 | Fast anomaly detector → slow LLM; MPC keeps the plant safe during latency (quadrotor / AV). | `contrast` — we diagnose via inverse-dynamics residuals and edit *belief* while walking, not cached fallback plans. |
+| D. Martinez-Baselga et al., *Hey Robot!* | ICRA 2025 | LLM rewrites wheeled-navigation MPC *cost weights*. | `contrast` — we forbid cost edits; we edit physical belief (mass/CoM/gear/friction) under bipedal balance. |
+| Y. Tang et al., *SayTap* | CoRL 2023 | Language → contact-pattern interface into an RL quadruped controller. | `contrast` — we keep a model-based plant; LLM never invents footholds. |
+| J. Liang et al., *Code as Policies* | ICRA 2023 | LLM emits executable robot programs. | `contrast` — typed YAML scratchpad only; free code is a stability hazard for bipeds. |
+| W. Yu et al., *Language to Rewards*; Y. J. Ma et al., *Eureka* | CoRL 2023; ICLR 2024 | LLM writes reward / cost *code* (often offline). | `contrast` — no code path; online typed edits. |
+| Z. Liu et al., *REFLECT* | CoRL 2023 | Summarize robot logs for failure explanation (manipulation, often post-mortem). | `contrast` / light `build-on` — online proprioceptive compressor, not offline log summary. |
+| J. Tobin et al.; X. B. Peng et al.; N. Rudin et al.; I. Radosavovic et al. | IROS/ICRA/CoRL/SciRo | Domain randomisation / parallel RL / real humanoid RL. | `contrast` + `baseline` framing — robustness locked in at train time; we claim complementary zero-shot repair. |
+| M. J. Kim et al., *OpenVLA*; NVIDIA et al., *GR00T N1* | CoRL 2024; arXiv 2025 | Vision-language-action / humanoid foundation models. | `contrast` — we keep the foundation model *out* of the torque loop. |
+| Unitree `unitree_rl_lab` | GitHub | Open RL locomotion for Unitree robots including G1. | `baseline` — flat goto_goal / stand_push comparison. |
+| E. Todorov et al., *MuJoCo*; Unitree G1 | IROS 2012; product | Physics plant and embodiment. | `tooling` / platform. |
+| B. Stellato et al., *OSQP* | MPC 2020 | Operator-splitting QP solver. | `tooling` — MPC and WBC QPs. |
+| E. B. Wilson, *Probable inference…* | JASA 1927 | Score intervals for binomial proportions. | `tooling` — success-rate intervals when reported. |
+

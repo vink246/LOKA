@@ -26,12 +26,25 @@ MASS_RGBA = (1.00, 0.45, 0.05, 0.90)
 MIN_DRAW_FORCE_N = 0.05
 
 
-def render_episode_dir(directory, *, recording, model_path: str, until_s: float | None = None) -> Path:
+def render_episode_dir(
+    directory,
+    *,
+    recording,
+    model_path: str,
+    until_s: float | None = None,
+    wall_alpha: float | None = None,
+    fixed_lookat: tuple[float, float, float] | list[float] | None = None,
+    light_scale: float | None = None,
+) -> Path:
     """Encode ``directory/episode.mp4`` from the stored ``render.npz``.
 
     ``until_s`` stops the clip at that sim time (``episode_0-<until>s.mp4``).
     An episode with ``props`` in its metadata is rendered on the same prop
     plant it ran on, so its ``qpos`` (robot, then prop slots) lines up.
+    ``wall_alpha`` overrides the third-person wall fade (0 hides walls/ceiling).
+    ``fixed_lookat`` switches to a free camera locked on that world point
+    (no pelvis tracking) — use for side elevation of stairs/curbs.
+    ``light_scale`` multiplies headlight / scene lights (``<1`` dims washout).
     """
     directory = Path(directory)
     blob_path = directory / "render.npz"
@@ -77,6 +90,9 @@ def render_episode_dir(directory, *, recording, model_path: str, until_s: float 
         room_visual=scene_meta.get("room_visual") or "",
         props_variant=scene_meta.get("props_variant") or "",
         ceiling_z=scene_meta.get("ceiling_z"),
+        wall_alpha=wall_alpha,
+        fixed_lookat=fixed_lookat,
+        light_scale=light_scale,
     )
     return out_path
 
@@ -102,6 +118,9 @@ def _spawn_render(
     room_visual: str = "",
     props_variant: str = "",
     ceiling_z=None,
+    wall_alpha: float | None = None,
+    fixed_lookat=None,
+    light_scale: float | None = None,
 ) -> None:
     with tempfile.NamedTemporaryFile(suffix=".npz", delete=False) as tmp:
         frames_path = tmp.name
@@ -127,6 +146,11 @@ def _spawn_render(
         "room_visual": room_visual,
         "props_variant": props_variant,
         "ceiling_z": ceiling_z,
+        "wall_alpha": wall_alpha,
+        "fixed_lookat": (
+            [float(v) for v in fixed_lookat] if fixed_lookat is not None else None
+        ),
+        "light_scale": None if light_scale is None else float(light_scale),
     }
     # Spawn re-imports the main module, and that import pulls MuJoCo in,
     # before ``_render_worker`` runs. The GL backend is chosen on first
@@ -174,7 +198,11 @@ def _render_worker(job: dict) -> None:
             ceiling_z=job.get("ceiling_z"),
         )
         model, layout = build_plant_model(recipe)
-        see_through_walls(model)
+        alpha = job.get("wall_alpha")
+        if alpha is None:
+            see_through_walls(model)
+        else:
+            see_through_walls(model, alpha=float(alpha))
         # Free props are in the stored qpos; static ones live in body_pos.
         used: set[str] = set()
         for kind, x, y, yaw in job.get("props") or ():
@@ -188,6 +216,7 @@ def _render_worker(job: dict) -> None:
     else:
         model = mujoco.MjModel.from_xml_path(job["model_path"])
     hide_foot_contact_markers(model)
+    _scale_scene_lights(model, job.get("light_scale"))
     data = mujoco.MjData(model)
     with np.load(job["frames_path"]) as blob:
         times = np.asarray(blob["times"])
@@ -200,14 +229,23 @@ def _render_worker(job: dict) -> None:
 
     cam = mujoco.MjvCamera()
     mujoco.mjv_defaultFreeCamera(model, cam)
-    cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
-    cam.trackbodyid = int(pelvis)
+    fixed = job.get("fixed_lookat")
+    if fixed is not None:
+        cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+        cam.lookat[:] = np.asarray(fixed, dtype=float)
+    else:
+        cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+        cam.trackbodyid = int(pelvis)
     cam.azimuth = float(job["azimuth"])
     cam.elevation = float(job["elevation"])
     cam.distance = float(job["distance"])
 
     width = int(job["width"])
     height = int(job["height"])
+    # Eval clips are often 1280x720; stock G1 XMLs ship a 640x480 offscreen
+    # buffer. Grow it before constructing the Renderer.
+    model.vis.global_.offwidth = max(int(model.vis.global_.offwidth), width)
+    model.vis.global_.offheight = max(int(model.vis.global_.offheight), height)
     renderer = mujoco.Renderer(model, height=height, width=width)
     try:
         with media.VideoWriter(
@@ -218,7 +256,8 @@ def _render_worker(job: dict) -> None:
                 _apply_persistent_overlays(model, mujoco, overlays, float(time_s), floor)
                 data.qpos[:] = qpos
                 mujoco.mj_forward(model, data)
-                cam.lookat[:] = data.xpos[pelvis]
+                if fixed is None:
+                    cam.lookat[:] = data.xpos[pelvis]
                 renderer.update_scene(data, camera=cam)
                 _draw_transient(
                     renderer.scene,
@@ -242,6 +281,21 @@ def _render_worker(job: dict) -> None:
             os.remove(job["frames_path"])
         except OSError:
             pass
+
+
+def _scale_scene_lights(model, scale: float | None) -> None:
+    """Dim (or boost) headlight + world lights for presentation renders."""
+    if scale is None or abs(float(scale) - 1.0) < 1e-6:
+        return
+    s = float(scale)
+    model.vis.headlight.ambient[:] = np.clip(model.vis.headlight.ambient * s, 0.0, 1.0)
+    model.vis.headlight.diffuse[:] = np.clip(model.vis.headlight.diffuse * s, 0.0, 1.0)
+    model.vis.headlight.specular[:] = np.clip(model.vis.headlight.specular * s, 0.0, 1.0)
+    model.vis.rgba.haze[:3] = np.clip(model.vis.rgba.haze[:3] * s, 0.0, 1.0)
+    for i in range(model.nlight):
+        model.light_ambient[i] = np.clip(model.light_ambient[i] * s, 0.0, 1.0)
+        model.light_diffuse[i] = np.clip(model.light_diffuse[i] * s, 0.0, 1.0)
+        model.light_specular[i] = np.clip(model.light_specular[i] * s, 0.0, 1.0)
 
 
 def _actuator_rgba(model, mujoco) -> dict[int, np.ndarray]:

@@ -1,29 +1,31 @@
 \section{Introduction}
 \label{sec:introduction}
 
-Humanoid robots are dynamically unstable and underactuated: balance lives on a timescale of tens of milliseconds, while foundation-model inference lives on a timescale of seconds.
-Safely coupling language-level reasoning to locomotion therefore cannot mean putting an LLM in the torque loop.
-Yet discrete, unmodeled events---a payload shift, an ice patch, a seized actuator---and sparse operator requests (``crouch and limp left'') routinely exceed what a fixed MPC cost schedule or an offline Domain-Randomization (DR) policy was prepared for~\cite{TobinDR}.
+Humanoid robots must maintain dynamic balance on a millisecond timescale while coping with operating conditions the control designer did not anticipate: an unmodeled asymmetric payload, a degraded joint actuator, a sudden drop in floor friction, or a new navigation objective issued in natural language.
+Existing locomotion paradigms address these challenges along distinct trade-off axes, each incurring a structural cost.
+Classical model-based walking stacks plan on reduced-order templates and track references via convex model-predictive control (MPC) and whole-body quadratic programming (WBC)~\cite{DiCarloMPC,EnglsbergerDCM,HerzogMomentum}.
+Although they require zero training data and enforce friction-cone and contact constraints explicitly, they become brittle whenever the controller's internal rigid-body parameters diverge from the physical plant.
+Domain-randomized reinforcement learning (RL) achieves broad disturbance rejection by training policies across randomized dynamics distributions~\cite{TobinDR,RudinIsaac,RadosavovicHumanoid}, yet that robustness is frozen at training time and fails to transfer to out-of-distribution mass asymmetries or new task specifications without retraining.
+Vision-language-action (VLA) models map multimodal observations directly to motor commands using web-scale priors~\cite{OpenVLA,GR00T}, but depend on large robot trajectory datasets and inherit the same closed-loop generalization limits in their learned motor layers.
+Finally, language-model agents that synthesize code, reward functions, or skill sequences~\cite{CodeAsPolicies,Lang2Reward,Eureka} avoid robot-specific foundation-model fine-tuning, yet either assume quasi-static platforms that can pause while the model reasons or rely on a fixed skill library that cannot repair a low-level controller whose physical model has become invalid.
 
-Existing paradigms leave a characteristic gap.
-Vision-Language-Action (VLA) models map perception to actions but struggle with compositional generalization and long-horizon compounding error~\cite{OpenVLA, ACT_VLA}.
-Unsupervised and language-guided \emph{skill discovery} (DIAYN, LSD, LGSD) builds diverse behavioral repertoires offline~\cite{DIAYN, LSD, LGSD}; Eureka-style systems search over reward \emph{code} before reinforcement learning~\cite{Eureka, Lang2Reward}.
-These lines excel at repertoire learning, not at mid-flight surgical retuning of a certified balancer.
-Hierarchical and capture-point MPC stacks push recovery impulse and step timing to the state of the art~\cite{HierarchicalPushMPC, ALIPWalkMPC}, but they do not natively interpret operator language or rewrite mission success criteria when the body itself changes.
-Code-as-policy LLM loops~\cite{Lang2Reward, Eureka} are expressive yet latently and syntactically unsafe for bipeds: a single invalid program in the catch window is catastrophic~\cite{CodeAsPolicyBrittleness}.
+Two fundamental barriers prevent placing foundation models inside a humanoid locomotion loop:
+\begin{enumerate}
+\item \emph{Timing:} Cloud and local foundation-model round-trips require seconds, whereas an underactuated biped loses balance within tens of milliseconds; language inference can never sit inside the torque loop.
+\item \emph{Grounding:} Unconstrained edits to solver cost weights, contact schedules, or executable control code pose an immediate stability hazard on a floating-base humanoid.
+\end{enumerate}
 
-\paragraph{Positioning.}
-We introduce \textbf{LOKA}---LLM-Orchestrated Kinematic Adaptation---as an \emph{online immune system} for certified humanoid locomotion controllers.
-The fast plant (reduced-order MPC, whole-body QP, and optional classical reflexes) never waits on the language model.
-The LLM is a slow system-identification and mission layer: it compresses proprioceptive anomalies into semantic tags and emits a typed YAML scratchpad that mutates allowlisted impedance and friction knobs, task and gait setpoints, \texttt{Error\_Tracking} success criteria, and a private MuJoCo \emph{belief} model distinct from the hidden plant.
-Millisecond recovery remains classical; LOKA is evaluated on post-event adaptation quality, operator mission retargeting, and cessation of unproductive retuning when residuals plateau.
-Relative to skill discovery, LOKA does not learn latent skills \(\pi(a{\mid}s,z)\); relative to hierarchical MPC, it does not claim larger recoverable impulses; relative to code-as-policy, it forbids free-form programs in the balance loop.
+We introduce \textbf{LOKA} (LLM-Orchestrated Kinematic Adaptation), a hybrid neuro-symbolic dual-rate architecture that resolves both barriers through strict separation of timescales and a narrow, typed symbolic contract (Fig.~\ref{fig:architecture}).
+At the fast layer ($50$--$500\,\mathrm{Hz}$), a deterministic model-based plant---comprising a divergent-component-of-motion (DCM) gait planner, a centroidal convex MPC, and a whole-body QP---owns millisecond balance and never blocks on language inference.
+At the slow layer, an asynchronous off-the-shelf LLM or VLM is invoked strictly on events: an inverse-dynamics anomaly detector opens a failure episode when force residuals exceed safe bounds, a telemetry compressor distills high-rate joint and contact history into a compact ranked brief, and the orchestrator responds with a typed YAML scratchpad.
+Rather than rewriting controller gains or code, the scratchpad updates clamped task targets, gait parameters, and a private physical \emph{belief} model (link masses, center-of-mass offsets, surface friction, and actuator gear ratios).
+To bridge the gap between qualitative semantic reasoning and exact control parameters, a deterministic unbounded search converts the model's diagnosis (e.g., ``left shoulder overloaded'' or ``right knee actuator weak'') into a converged numeric belief parameter while the plant continues standing or walking safely.
 
-The key contributions are:
+In summary, our primary contributions are threefold:
 \begin{itemize}
-\item \textbf{Dual-rate immune contract:} A hardware-capable architecture that isolates high-frequency physical execution from LLM inference, with an explicit rule that anything required in ${<}300\,\mathrm{ms}$ cannot wait on language.
-\item \textbf{Typed plant$\neq$belief adaptation:} A YAML scratchpad that mutates costs, gait policy, tasks, mission criteria, and kinematic belief---never code---through hard allowlists and affordance clamps suited to underactuated bipeds.
-\item \textbf{Semantic telemetry compression:} Effort, contact, force-tracking, and mission excess compressed into tags that trigger multi-turn failure episodes without privileged fault labels.
-\item \textbf{Residual intelligence:} Intervention caps and plateau detection that accept a stable mismatch as a new operating point (lean, belief, re-baselined mission nominal) rather than thrashing gains.
-\item \textbf{Framework shape:} A plant-agnostic orchestrator intended to harden \emph{any} locomotion stack exposing torque control, a typed parameter surface, and telemetry---with a Unitree~G1 stand/walk reference implementation.
+\item \textbf{Dual-rate neuro-symbolic control contract:} We couple inverse-dynamics residual fault detection with typed, clamped YAML belief updates and deterministic unbounded parameter identification, isolating an asynchronous foundation model from a $500\,\mathrm{Hz}$ humanoid torque loop.
+\item \textbf{Zero-shot physical fault recovery:} Across $730$ simulated trials on a $29$-DoF Unitree~G1 in MuJoCo, LOKA recovers from severe asymmetric shoulder payloads and high-force lateral pushes where both a frozen model-based controller and an open domain-randomized RL baseline fail, with ablations isolating the necessity of residual tripwires and structured telemetry compression.
+\item \textbf{Extension to semantic terrain and visual navigation:} We demonstrate that the identical dual-rate loop transfers to curb, stair, gap, and photorealistic navigation tasks when paired with a VLM, identifying metric scene geometry rather than the asynchronous control contract as the governing bottleneck.
 \end{itemize}
+
+Section~\ref{sec:related} situates LOKA relative to foundation-model control interfaces and legged locomotion stacks; Section~\ref{sec:method} formalizes the dual-rate architecture, residual detector, and belief-search algorithm; Section~\ref{sec:experiments} presents quantitative benchmarks, ablations, and vision evaluations; and Sections~\ref{sec:discussion}--\ref{sec:conclusion} examine system limitations and future hardware integration.

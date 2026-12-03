@@ -2,9 +2,9 @@
 
 **Working methodology document.** This is the long-form source for the Methodology section of the paper in `paper/`. It is deliberately more detailed than the paper will be. The paper version should keep the structure and equations and drop most of the numeric detail, which is kept here so that every claim in the paper can be traced to the implementation.
 
-**Scope of this revision:** motivation, methodology (architecture, low-level controller including classical / WBTO terrain stacks, anomaly detector, telemetry compressor, orchestrator, scratchpad, belief search), experimental setup, ablation results with qualitative analysis of orchestrator reasoning logs, and the November 2026 G1 master evaluation.
+**Scope of this revision:** motivation, methodology (architecture, low-level controller including classical / WBTO terrain stacks, anomaly detector, telemetry compressor, orchestrator, scratchpad, belief search), experimental setup, ablation results with qualitative analysis of orchestrator reasoning logs, and the assembled December 2026 G1 master evaluation (flat Nov 12 + vision refreshes). Cleaned December 2026 against the live code under `loka/`.
 
-**Source of truth:** the implementation as of late November 2026, in its default flat configuration (Unitree G1, 29 actuated degrees of freedom, MuJoCo plant, convex-MPC + whole-body-QP stack with DCM footholds; `TERRAIN_STACK=classical` on flat ground). Complex terrain can optionally hand control to a Crocoddyl whole-body FDDP stack (`TERRAIN_STACK=auto` or `wbto`; Section 4.9.7). Navigation scenes include an abstract room and an MP3D-matched photoreal room. Where earlier project notes or the current paper draft disagree with the implementation, this document follows the implementation; the disagreements are listed in Section 13.
+**Source of truth:** the implementation as of early December 2026, in its default flat configuration (Unitree G1, 29 actuated degrees of freedom, MuJoCo plant, convex-MPC + whole-body-QP stack with DCM footholds; `TERRAIN_STACK=classical` on flat ground). Complex terrain can optionally hand control to a Crocoddyl whole-body FDDP stack (`TERRAIN_STACK=auto` or `wbto`; Section 4.9.7). Navigation scenes include an abstract room and an MP3D-matched photoreal room. Where earlier project notes (`docs/orchestrator.md`, `docs/walking.md`) or the paper draft disagree with the implementation, this document follows the implementation; author notes are in Section 14.
 
 ---
 
@@ -68,8 +68,8 @@ The architecture follows six principles. Each is enforced by the implementation 
 LOKA has five components (Fig. 1).
 
 1. **Low-level model-based locomotion controller.** A gait planner based on the divergent component of motion (DCM), a centroidal convex model-predictive controller (MPC) and a whole-body quadratic-programming controller (WBC). It turns joint positions and velocities into 29 joint torques. This component is adapted from prior work (Section 4); everything else is new.
-2. **Anomaly detector.** Runs at the control rate. It computes three signals: the *effort bias* (a model-consistency residual expressed per actuator), the *motor deficit* (commanded minus delivered actuator torque) and the *stance slip* (tangential speed of planted sole points). A persistent excursion of any of them opens a failure episode and invokes the orchestrator.
-3. **Telemetry compressor.** Turns the last two seconds of high-rate state into a compact, labelled text report, ordered by relevance, together with the controller's live tunables, the current belief and the mission context.
+2. **Anomaly detector.** Runs at the control rate. It computes three signals: the *effort bias* (a model-consistency residual expressed per actuator), the *motor deficit* (commanded minus delivered actuator torque) and the *stance slip* (planar translation of a fully planted foot). A persistent excursion of any of them opens a failure episode and invokes the orchestrator.
+3. **Telemetry compressor.** Turns the last two seconds of high-rate state into a compact, labelled text report (full state with nested progress, effort residuals, terrain proprioceptive events, and MPC state cost), together with the controller's live tunables, the current belief and the mission context.
 4. **High-level LLM/VLM orchestrator.** An API-hosted language model, optionally given an egocentric camera image, invoked asynchronously by the anomaly detector, by its own listeners, by operator directives, or by a periodic heartbeat. It replies with a scratchpad.
 5. **Editable scratchpad for belief state and planning.** The typed, persistent state that the orchestrator edits: task targets, gait policy, belief-parameter searches, the internal model, wake-up listeners, and the self-assigned plan. A deterministic *belief-search executor* (Section 9) turns queued searches into identified model parameters.
 
@@ -105,12 +105,14 @@ LOKA has five components (Fig. 1).
 | Telemetry compressor | per orchestrator call | milliseconds | no |
 | Orchestrator | event-driven; at most one call in flight; ≥ 2 s between applied edits; heartbeat every 15 s | 2 to 11 s observed | never |
 
+**Implementation map (entry points and packages).** Interactive / scripted runs: `python -m loka.run_loka`. Evaluation harness: `python -m loka.run_eval` with YAMLs under `loka/config/` (`eval_master.yaml`, `eval_master_vision*.yaml`, `eval_ablations.yaml`, …). Flat stacks (`--stack`): `legacy_dcm` (default) or `alip_footstep` (`loka/control/stacks.py`). Terrain stacks (`--terrain-stack` / `TERRAIN_STACK`): `classical` | `heuristic` | `auto` | `wbto` (`loka/control/terrain.py`, `loka/control/wbto/`). Orchestrator package: `loka/agent/` (`runtime.py`, `anomaly.py`, `compress.py`, `raw_telemetry.py`, `apply.py`, `belief_search.py`, `reply_parse.py`, `llm.py`, …). Ablation knobs live in `loka/config/loka_ablations.yaml` and `loka/agent/ablations.py`. Sibling notes in `docs/orchestrator.md` and `docs/walking.md` are older working notes; prefer this document when they conflict.
+
 ### 2.4 Contributions
 
 The low-level controller is an engineering adaptation of established methods (Section 4) and is not claimed as a contribution. The contributions are:
 
 1. **An effort-residual anomaly detector for humanoids** that compares measured generalised forces against the inverse dynamics of the controller's own belief model, resolves the unactuated floating-base part of the residual through the contact Jacobian into actuator space, and combines it with a motor-deficit and a stance-slip signal. It is insensitive to intentional motion and sensitive to model error, and every quantity it uses is available on hardware (Section 5.7).
-2. **A telemetry compressor** that renders this residual, the robot's full state, its progress toward a goal, the decomposed MPC cost and contact events into a short labelled report tailored to an LLM (Section 6).
+2. **A telemetry compressor** that renders this residual, the robot's full state (with nested progress toward a goal), the decomposed MPC cost, and proprioceptive terrain events into a short labelled report tailored to an LLM (Section 6).
 3. **An asynchronous orchestrator for a dynamically unstable robot**, with four invocation sources (anomaly, operator directive, self-armed listener, heartbeat), bounded multi-turn failure episodes, and a reply that is applied between two control ticks (Section 7).
 4. **A typed scratchpad that exposes both task-level parameters and the controller's internal model** at fine granularity: individual gait-policy knobs and task targets on one side, and the mass, centre of mass, friction and actuator strength of named bodies, surfaces and motors on the other, together with self-authored listeners and a persistent plan (Section 8).
 5. **Language-directed, residual-driven belief identification**: the language model selects the parameter, and an unbounded bracketing search on the same residual identifies its value while the robot stands in a stabilising gait (Section 9).
@@ -303,7 +305,7 @@ The torque-limit rows of the WBC use $\tau_{max,i}$, so a motor believed to be w
 | Weighted whole-body control on a humanoid | Herzog et al. [6]; Wensing and Orin [54] | Weighted rather than hierarchical [55]; swing-foot Cartesian and orientation tasks with analytic feed-forward; knee guard; hip-yaw hold |
 | DCM walking pattern | Englsberger et al. [2], [3] | Chain anchored at the support foot, five-step preview with terminal rest; double-support ZMP transfer; opening anticipatory transfer; first-order CoM filter on plan state; saturated tracking error |
 | ZMP inset inside the sole | Kajita et al. [1] (linear-inverted-pendulum argument) | 12 mm inset; Kajita's preview controller is not used |
-| Capture-point stepping | Pratt et al. [45] | Partial gain; error measured as the offset past the target foothold; clamps, stride box, foot separation, late-swing reach budget, freeze fraction |
+| Capture-point stepping | Pratt et al. [45] | Partial gain; error measured as the offset past the target foothold; clamps, stride box, foot separation, late-swing reach budget, `foothold_retarget_s` freeze |
 | Gait transitions | Open-source whole-body humanoid MPC [49] | Turn-settle dwell and speed-dependent cadence (logic re-implemented; schedule measured on this plant) |
 | ALIP stepping (alternative stack) | Xiong and Ames [50]; Gong and Grizzle [51] | Nominal chain step plus ALIP correction on the predicted pre-impact error |
 | Not adopted | Step-timing adaptation [56]; footstep location as an MPC decision variable [57] | Step timing was implemented and disabled after it degraded straight walking and push recovery on this plant; footstep optimisation inside the MPC was considered and not built |
@@ -335,7 +337,7 @@ The low-level controller exposes three groups of quantities. All edits are appli
 | Stance width | [0.18, 0.28] m | 0.23 | follows the speed schedule unless set |
 | Capture gain | [0.30, 1.00] | 0.70 | fraction of full capture-point placement |
 | Speed ramp | [0.15, 1.60] m/s² | 0.50 | |
-| Foothold freeze fraction | [0.20, 0.90] | 0.70 | fraction of swing after which the foothold no longer moves |
+| `foothold_retarget_s` | [0.20, 0.90] | 0.70 | fraction of swing during which the foothold may still move; freezes afterward |
 | Turn rate | [0.10, 0.80] rad/s | 0.40 | subject to the 0.12 rad per-step cap |
 | Goal x, goal y | [−20, 20] m | – | setting either activates go-to-goal |
 | Goal active | {0, 1} | 0 | |
@@ -555,17 +557,17 @@ In one earlier run, a vision-language orchestrator declared a curb from the came
 
 #### 4.9.7 Whole-body terrain stack (WBTO)
 
-For gaps, the classical reduced-order stabilizer plans floor-height contacts into the trench or fights a sealed vision pad; oracle WBTO crosses cleanly. Curbs and multi-riser stairs are left on the classical stack under `auto`, where touchdown refine corrects VLM height error tread-by-tread — VLM-in-the-loop smokes showed WBTO on curb/stairs *hurting* success rate relative to classical despite oracle gates of 10/10. An optional whole-body trajectory-optimisation stack (`loka/control/wbto/`) takes over when `TERRAIN_STACK` is `auto` or `wbto` and Crocoddyl + Pinocchio are importable:
+For gaps, the classical reduced-order stabilizer plans floor-height contacts into the trench or fights a sealed vision pad; oracle WBTO crosses cleanly. Single-pad curbs stay on the classical stack under `auto`, where touchdown refine corrects VLM height error tread-by-tread (early VLM-in-the-loop smokes showed forcing WBTO on a curb *hurting* success relative to classical despite oracle gates of 10/10). Multi-riser stairs and gap-like beliefs are the beliefs that `auto` routes to WBTO via `terrain_wants_wbto`. An optional whole-body trajectory-optimisation stack (`loka/control/wbto/`) takes over when `TERRAIN_STACK` is `auto` or `wbto` and Crocoddyl + Pinocchio are importable:
 
-1. **Engagement.** Every torque tick asks `WbtoSession.maybe_step`. Under `auto` it engages only when `terrain_wants_wbto` is true (multi-height stairs, or gap-like coplanar pads / raised→floor→raised), a gait goal is active, stance is ready (floor approach OK; refuse seed-only support under raised soles), and the plant has not yet latched arrival. Under `wbto` every active belief engages. Flat walking and single-pad curbs stay on the classical plant. Belief repairs while engaged: sealed-seam shrink, through-contact carve when a loaded sole falls to the floor under believed solid, proprioceptive touchdown events for refine, and release / replan cooldowns that do not tear down a tracking plan on a failed replan.
+1. **Engagement.** Every torque tick asks `WbtoSession.maybe_step`. Under `auto` it engages only when `terrain_wants_wbto` is true (multi-height stairs: ≥2 distinct raised tops; or gap-like coplanar pads / raised→floor→raised), a gait goal is active, stance is ready (`auto_wbto_stance_ready`: floor approach OK; refuse seed-only support under raised soles), and the plant has not yet latched arrival. Under `wbto` every active belief engages. Flat walking and single-pad curbs stay on the classical plant. On engage failure, missing deps, fail cooldown, or torque-sat release the session hands control back and classical runs (with a one-time warning when deps are missing). Belief repairs while engaged: sealed-seam shrink, through-contact carve when a loaded sole falls to the floor under believed solid, proprioceptive touchdown events for refine, and release / replan cooldowns that do not tear down a tracking plan on a failed replan.
 2. **Stance support.** Before planning, `ensure_stance_support` injects thin belief pads under the soles when vision volumes miss the feet, so a contact plan can start from a planted pose (also used by the classical path after the November 2026 gap hardening).
 3. **Contact plan.** Footsteps are planned on the terrain belief toward the world goal (`loka/control/wbto/footsteps.py`).
-4. **OCP and tracking.** A contact-constrained whole-body OCP on a Pinocchio twin of the G1 (arms locked) is solved by feasibility-driven DDP; a receding-horizon controller (`WholeBodyMpc`) tracks it with Riccati gains (`latency=1`, warm `max_iter=2`, cold `cold_iter=80`). On engage failure or missing deps the session releases and the classical stack runs with a one-time warning.
-5. **Replan triggers.** Belief version changes, or a goal move larger than 0.15 m, force a new plan.
+4. **OCP and tracking.** A contact-constrained whole-body OCP on a Pinocchio twin of the G1 (arms locked) is solved by feasibility-driven DDP; a receding-horizon controller (`WholeBodyMpc`) tracks it with Riccati gains (`latency=1`, warm `max_iter=2`, cold `cold_iter=80`).
+5. **Replan triggers.** Belief version changes (with a replan cooldown), or a goal move larger than 0.15 m, force a new plan.
 
 **Oracle gate (November 2026).** With the plant's own terrain belief, `scripts/wbto_gate.py` reports 10/10 successes on `curb`, `stairs_regular` and `platform_gap` (seeds 0–9, results under `results/wbto_gate/`). Belief-error sweeps on stairs still fail when the declared riser is several centimetres off, so WBTO does not remove the need for accurate VLM geometry or touchdown refinement; it raises the ceiling when the belief is right. Mass / CoM / gear belief edits that LOKA writes into the MuJoCo belief model are not yet synced into the Pinocchio twin; terrain volumes are the belief channel that drives WBTO planning.
 
-**Eval wiring.** Suite YAMLs set `controller.terrain_stack` (default `classical`). The paper vision configs (`eval_master.yaml`, `eval_master_vision.yaml`) use `auto`: flat / curb stay classical; stairs and `platform_gap` engage WBTO once the belief looks like a multi-riser flight or a gap.
+**Eval wiring.** Suite YAMLs set `controller.terrain_stack` (default `classical`). The paper vision configs (`eval_master.yaml`, `eval_master_vision.yaml`, `eval_master_vision_gpt62_sol.yaml`) use `auto`: flat / curb stay classical; stairs and `platform_gap` engage WBTO once the belief looks like a multi-riser flight or a gap *and* the session successfully engages. Empirically, the December 1 luna stairs refresh in `pace_20261202_master` still ran classical+refine on that worker image (0/10; Section 13.3)—routing intent is stairs→WBTO, but a failed engage falls back to classical.
 
 ---
 
@@ -620,11 +622,11 @@ where $u_i$ is the command and $\rho_i$ the believed strength ratio (Section 4.6
 
 ### 5.4 Stance slip
 
-The stance slip is the speed, in the ground plane, of the fastest sole point that is currently planted:
+The stance slip is the planar *translation* speed of the fastest fully planted foot. For each foot whose four sole corners are all planted (within 5 mm of the estimated ground), the runtime takes the mean of those corner velocities in the ground plane and keeps the larger of the two feet:
 $$
-\sigma = \max_{i \in \mathcal{P}} \left\| \big(J_{c,i}\, \dot q\big)_{xy} \right\|,
+\sigma = \max_{\ell \in \{L,R\}:\ \text{all four corners planted}} \left\| \frac{1}{4}\sum_{i\in\mathcal{C}_\ell}\big(J_{c,i}\, \dot q\big)_{xy} \right\|.
 $$
-where $\mathcal{P}$ is the set of sole points within 5 mm of the estimated ground. It is averaged over the same window as the other signals. A healthy walk stays below about 0.11 m/s; a low-friction floor does not. Persistent slip with a quiet motor deficit is attributed to friction rather than to a motor fault.
+Using the mean (foot translation) rather than the fastest corner avoids false ice trips when the robot turns in place: a twisting planted foot moves its corners while the foot centre barely translates. On this plant a nominal turning start reads about 0.04 m/s of foot translation versus 0.37 m/s on the fastest corner; a $\mu=0.4$ floor reads about 0.4 m/s versus 1.4 m/s. The signal is averaged over the same window as the other detectors. A healthy walk stays below about 0.11 m/s; a low-friction floor does not. Persistent slip with a quiet motor deficit is attributed to friction rather than to a motor fault.
 
 ### 5.5 Windowing, triggering and immediate reflexes
 
@@ -656,7 +658,7 @@ All three signals use only quantities that a torque-controlled humanoid can meas
 | Applied actuator torque | The simulator's actuator generalised force (the stand-in for current-derived torque) | Motor current times torque constant times gear ratio, as reported by the motor drivers |
 | Contact forces | Each foot's six-axis wrench from its leg's joint torques and the belief inverse dynamics (Section 5.2); the simulator's contact and constraint forces are never read | Same, from the motor-current joint torques; no foot sensing is needed. Accuracy follows the joint-torque estimate, particularly at the ankles, and degrades as a knee approaches full extension, where the leg Jacobian loses rank |
 | Planted set | Belief kinematics at the measured state: sole point within 5 mm of the estimated floor | Same, optionally confirmed by the joint-torque foot load, or by probabilistic fusion of kinematics and dynamics [10], [64] |
-| Slip velocity | Contact Jacobian of the belief model times measured velocity | Same, with the estimated base velocity; this is the slip signal used for slippery-ground locomotion on quadrupeds [11], [65] |
+| Slip velocity | Mean planar translation of each fully planted foot (four corner Jacobians × measured velocity; Section 5.4) | Same, with the estimated base velocity; related to slip signals used for slippery-ground locomotion on quadrupeds [11], [65] |
 | Commanded torque | Output of the WBC after belief scaling | Same |
 | Friction ratio | Tangential over normal component of the joint-torque foot force on a sliding foot | Same |
 
@@ -676,19 +678,21 @@ The controller produces about 500 states per second, each with hundreds of numbe
 
 ### 6.2 Sections
 
-The report consists of the following sections. Sections without content are omitted.
+The report consists of the following sections, in this order (`synthesize_stand_telemetry` in `loka/agent/compress.py`). Sections without content are omitted. Prompt style may be `full` or `compact` (local runs default to compact).
 
-**Full state (snapshot at the invocation).** Simulation time; pelvis position in the world frame; torso roll, pitch and yaw in degrees; orientation quaternion; linear and angular velocity; unsigned planar speed. Then the gait command (mode, speed, heading, whether the clock is stepping), the safe band of every gait parameter with its default (Table 2), and the heading quantities: the torso yaw reference, the heading goal, the raw heading error, a *gated* heading error that stays zero until the time a turn needs at the configured turn rate has elapsed, and the cross-track drift (a leaky integral of lateral velocity in the heading frame).
+**Full state (snapshot at the invocation).** Simulation time; pelvis position in the world frame; torso roll, pitch and yaw in degrees; orientation quaternion; linear and angular velocity; unsigned planar speed. Nested under the same heading are the progress lines: speed along the heading (positive in the commanded direction), and when a goal is active the goal position, distance to it, *closing speed* (velocity projected onto the goal direction) and a tag that reads *toward goal*, *walking backwards* or *moving away from goal*. Then the gait command (mode, speed, heading, whether the clock is stepping), the safe band of every gait parameter with its default (Table 2), and the heading quantities: the torso yaw reference, the heading goal, the raw heading error, a *gated* heading error that stays zero until the time a turn needs at the configured turn rate has elapsed, and the cross-track drift (a leaky integral of lateral velocity in the heading frame).
 
-**Progress (while walking or when a goal is active).** Speed along the heading (positive in the commanded direction). When a goal is active: the goal position, the distance to it, the *closing speed* (velocity projected onto the direction of the goal) and a tag that reads *toward goal*, *walking backwards* or *moving away from goal*.
+**Tracking cost (cost-detector ablation only).** When the anomaly observer is the cost tripwire (`observer.kind == "cost"`), a short `TRACKING COST` block reports the scalar that opens failure episodes. Full LOKA does not emit this section.
 
-**Effort deviation.** The effort bias $\beta$, the current mode (standing or walking) and its threshold, and the current out-of-bounds streak against the streak length. Then all 29 per-actuator values of $\bar e$ by decreasing magnitude, with their signs. Then the motor deficit with its threshold and up to four actuators whose individual deficit exceeds 0.2 Nm. Then the stance slip with its threshold.
+**Effort deviation.** The effort bias $\beta$, the current mode (standing or walking) and its threshold, and the current out-of-bounds streak against the streak length. Then all 29 per-actuator values of $\bar e$ by decreasing magnitude, with their signs. Then the motor deficit with its threshold and up to four actuators whose individual deficit exceeds 0.2 Nm. Then the stance slip with its threshold. Ablations that set `hide_residual` omit this entire section.
 
-The report carries no contact readings. A factory G1 has no touch or force sensing on its links, so contact with objects or terrain is neither reported nor computed from the simulator. Pressing on an object shows up only as it would on the robot, as an external load in the effort residual; in VLM mode the system prompt tells the model to check the frame for an object against the robot before attributing a rise in $\beta$ to the model.
+**Terrain.** Ground heights under each sole (measured from leg kinematics), foot loads from the joint-torque estimator, the next planned footholds, and proprioceptive footfall events (touchdown, early contact, blocked swing). Empty on a flat belief with no events. This is *not* object / link contact sensing: a factory G1 has none, so pressing on a prop shows up only as an external load in the effort residual. In VLM mode the system prompt tells the model to check the frame for an object against the robot before attributing a rise in $\beta$ to the model.
 
-**State cost.** The MPC's weighted residual per state channel (roll, pitch, yaw, three CoM coordinates, three angular and three linear velocities), averaged over the detector's window. This tells the model which part of the centroidal state the controller is failing to track.
+**State cost.** The MPC's weighted residual per state channel (roll, pitch, yaw, three CoM coordinates, three angular and three linear velocities), averaged over the detector's window. This tells the model which part of the centroidal state the controller is failing to track. When residuals are hidden (cost-detector ablation), this section remains so the model still has a tracking cue.
 
 **Camera frame (VLM mode only).** The pose of the head camera at the instant the image was captured (Section 7.3).
+
+Ablation variants also replace the compressor prose with a token-budgeted raw CSV of the telemetry window (`loka/agent/raw_telemetry.py`; Section 12).
 
 ### 6.3 Context sections
 
@@ -748,7 +752,7 @@ EFFORT DEVIATION [Nm]
   Measured force minus the belief model's inverse dynamics, resolved into actuators
   through the foot contacts. [...] A roll residual is a com y search. A pitch residual
   is a com x search. Height is a com z search.
-  |bias|=7.38  mode=walking  threshold=5.0
+  |bias|=7.38  mode=walking  threshold=6.0
   consecutive out of bounds: 250 / 250
   right_knee: +1.74
   left_knee: +1.74
@@ -757,8 +761,8 @@ EFFORT DEVIATION [Nm]
   waist_pitch: -0.49
   right_hip_roll: -0.38
   [... 23 further actuators, all below 0.15 Nm ...]
-  |motor|=[...]  threshold=0.8  commanded torque minus applied torque (current). [...]
-  stance slip=[...] m/s  threshold=0.15  fastest planted sole, ground plane. [...]
+  |motor|=[...]  threshold=0.75  commanded torque minus applied torque (current). [...]
+  stance slip=[...] m/s  threshold=0.15  fastest fully planted foot translation, ground plane. [...]
 
 STATE COST
   roll: 1.022   pitch: 0.3274   yaw: 0.2312
@@ -977,7 +981,7 @@ The experiments ask whether LOKA makes a model-based humanoid controller robust 
 
 ### 11.1 Current evaluation
 
-**Platform and common protocol.** All experiments use the Unitree G1 with 29 actuated joints [46] simulated in MuJoCo [47], with the flat-ground controller of Section 4 (`legacy_dcm`) unless a task declares terrain. Flat scenes use the floor of Section 4.2 (sliding friction 1.0). The canonical quantitative suite is `loka/config/eval_master.yaml`, run as `results/g1_master/pace_20261112_032855` (summary: `results/g1_master/11_12_summary.csv`): **10 trials** per condition (seeds 0–9), shared seeds across baselines, standing keyframe start, joint position/velocity noise of at most 0.005, offscreen, log rate 100 Hz. A *fall* is declared when the pelvis drops below 0.45 m. Every plant perturbation is hidden from the controller belief (Section 4.2). Orchestrator latency mode is **`fixed_sim` at 4.0 s** per call (temperature requested at 0.0; vendors that refuse 0 use their default and the turn records the decoding). A call that does not return within 120 s is abandoned. The November 12 run used `terrain_stack: classical` and the abstract navigation room; the final master config switches terrain tasks to `terrain_stack: auto` (Section 4.9.7) and navigation to `navigation_photoreal` (Section 11.1, Experiment 4).
+**Platform and common protocol.** All experiments use the Unitree G1 with 29 actuated joints [46] simulated in MuJoCo [47], with the flat-ground controller of Section 4 (`legacy_dcm`) unless a task declares terrain. Flat scenes use the floor of Section 4.2 (sliding friction 1.0). The canonical assembled pack is `results/g1_master/pace_20261202_master` (summary: `results/g1_master/12_02_summary.csv`; provenance in that directory’s `MANIFEST.md`): **730 trials**, **10 trials** per condition (seeds 0–9), shared seeds across baselines, standing keyframe start, joint position/velocity noise of at most 0.005, offscreen, log rate 100 Hz. Flat Experiments 1–2 (including ablations and the text model ladder) come from `pace_20261112_032855` / `master_run_11_12.zip`. Vision Experiments 3–4 replace the November 12 classical / abstract cells with the `terrain_stack: auto` + photoreal refreshes described below. A *fall* is declared when the pelvis drops below 0.45 m. Every plant perturbation is hidden from the controller belief (Section 4.2). Orchestrator latency mode is **`fixed_sim` at 4.0 s** per call (temperature requested at 0.0; vendors that refuse 0 use their default and the turn records the decoding). A call that does not return within 120 s is abandoned.
 
 For flat Experiments 1–2 the orchestrator uses a commercial language model with the text-only interface (camera off). Vision tasks (Experiments 3–4) attach the head camera on every turn.
 
@@ -1004,7 +1008,7 @@ The shove is a control condition: it changes no model parameter, so a correct re
 2. *LOKA* (`loka`). Full system of Sections 5–9; default orchestrator `gpt-6-luna`.
 3. *Unitree RL policy.* The open-source G1 velocity-tracking policy [42], trained with domain randomisation. Goal → body-frame velocity via a proportional heading-and-speed law; min commanded speed 0.25 m/s on this plant (time-to-goal is therefore not comparable with the 0.15 m/s model-based baselines).
 4. *Ablations* (`loka_raw_telemetry`, `loka_cost_detector`, `loka_raw_and_cost`): Section 12.
-5. *Model ladder* (`loka_gpt61_sol`, `loka_claude_haiku`, `loka_claude_sonnet`): same LOKA stack, different API models.
+5. *Model ladder* (`loka_gpt61_sol`, `loka_claude_haiku`, `loka_claude_sonnet` on flat text tasks; `loka_vision_gpt62_sol` on vision): same LOKA stack, different API models. Default vision orchestrator remains `gpt-6-luna` (`loka_vision`).
 
 **Metrics.** For Experiment 1 we record, per condition and baseline:
 
@@ -1016,11 +1020,11 @@ The shove is a control condition: it changes no model parameter, so a correct re
 
 For Experiment 2 the metric is the largest survived push force. Continuous metrics are reported as the mean, the sample standard deviation and a 95 % Student-$t$ interval over trials.
 
-**Experiment 3: vision terrain (curb, stairs, gap).** The head camera is on (default ego 512×512, 70° vertical FOV, pitched 30° down). The orchestrator must declare terrain volumes from the image and walk to a goal on the raised surface. Scenes: `curb` (0.10 m), `stairs_regular` (four 0.07 m risers), and—in the final master config—`platform_gap` (0.10 m pads with a 0.10 m gap). Baseline: `loka_vision` only on the November 12 run (classical terrain stack; no gap task). The final protocol sets `controller.terrain_stack: auto` (Section 4.9.7): curb stays classical + refine; stairs and gap use WBTO (belief geometry: multi-height vs coplanar pads). Metrics: successes, falls, time to goal, highest step height, camera frames, orchestrator counts.
+**Experiment 3: vision terrain (curb, stairs, gap).** The head camera is on (default ego 512×512, 70° vertical FOV, pitched 30° down). The orchestrator must declare terrain volumes from the image and walk to a goal on the raised surface. Scenes: `curb` (0.10 m), `stairs_regular` (four 0.07 m risers), and `platform_gap` (0.10 m pads with a 0.10 m gap). Protocol: `controller.terrain_stack: auto` (Section 4.9.7)—curb stays classical + touchdown refine; stairs (multi-height belief) and gap *intend* WBTO when Crocoddyl + Pinocchio are importable and `WbtoSession` engages (failed engage falls back to classical). Baselines: `loka_vision` (`gpt-6-luna`) and `loka_vision_gpt62_sol` (`gpt-6.2-sol`). Metrics: successes, falls, time to goal, highest step height, camera frames, orchestrator counts.
 
-**Experiment 4: language-goal navigation.** Same vision baseline. Abstract room (`navigation`) on the November 12 run; final master uses `navigation_photoreal` (CC0 Poly Haven materials / meshes, same layout and collisions; scene ego 90° FOV, 10° down, VLN-CE-like). Tasks: walk to the bookshelf (`nav_object_goal`); route instruction past box and chair (`nav_route`, with `route_followed`). Goal stand-off for scoring: (3.6, 0) ± 0.75 m. Metrics as in Experiment 1 plus prop collisions (and route followed on the route task).
+**Experiment 4: language-goal navigation.** Same vision baselines and `terrain_stack: auto`. Scene: `navigation_photoreal` (CC0 Poly Haven materials / meshes, same layout and collisions as the abstract room; scene ego 90° FOV, 10° down, VLN-CE-like). Tasks: walk to the bookshelf (`nav_object_goal`); route instruction past box and chair (`nav_route`, with `route_followed`). Goal stand-off for scoring: (3.6, 0) ± 0.75 m. Metrics as in Experiment 1 plus prop collisions (and route followed on the route task).
 
-**November 12 headline numbers** (`11_12_summary.csv`, 670 trials). Stand-push shoulder mass: LOKA 389 N mean vs low-level 334 N vs Unitree RL 235 N. Goto-goal: LOKA 10/10 on nominal, torso mass, shoulder mass, shove; 8/10 weak knee; 3/10 low friction (Unitree RL 10/10 on friction and weak knee—domain randomisation wins those cells). Ablations: Section 12. Vision under classical terrain: curb 5/10, stairs 2/10, nav object 6/10, nav route 3/10—motivating the WBTO + photoreal final pass rather than another full 670-unit re-run.
+**December 2 headline numbers** (`12_02_summary.csv`, 730 trials). Stand-push shoulder mass: LOKA **389 N** mean vs low-level **334 N** vs Unitree RL **235 N**. Goto-goal (`loka`): **10/10** on nominal, torso mass, shoulder mass, shove; **8/10** weak knee; **3/10** low friction (Unitree RL **10/10** on friction and weak knee—domain randomisation wins those cells). Ablations: Section 12. Vision under `auto` + photoreal: luna curb **6/10**, stairs **0/10**, gap **5/10**, nav object **4/10**, nav route **6/10** (route followed 5/6 successes); `gpt-6.2-sol` curb/stairs/gap **10/10**, nav object/route **9/10** (route followed 9/9). Full tables: Section 13.
 
 ### 11.2 Remaining evaluation
 
@@ -1028,7 +1032,7 @@ For Experiment 2 the metric is the largest survived push force. Continuous metri
 
 **Vision-language-action baselines.** NaVILA [70] is integrated (`loka/vla/navila.py`) and exercised in `eval_navigation.yaml` / `eval_navigation_photoreal.yaml`, but was left out of the November 12 master (GPU jobs). It emits mid-level language actions translated into the same gait targets; it does **not** use NaVILA's original Isaac Lab locomotion policy (Go2/H1 only), so results measure high-level navigation on our MPC plant—the paper must say so. GR00T N1 [23] and LeVERB [69] remain optional discussion baselines. Official Habitat VLN-CE / Matterport3D evaluation stays deferred without an MP3D license; photoreal MuJoCo is the stand-in (`scripts/fetch_nav_room_assets.py`).
 
-**Planned metrics (unchanged).** Success rate with Wilson intervals; simulated and wall-clock time; falls; orchestrator invocations by trigger; tokens / API cost; training cost (zero for LOKA); path efficiency to the goal boundary (Section 13).
+**Planned metrics (unchanged).** Success rate with Wilson intervals; simulated and wall-clock time; falls; orchestrator invocations by trigger; tokens / API cost; training cost (zero for LOKA); path efficiency to the goal boundary (Section 11.1).
 
 ---
 
@@ -1078,7 +1082,7 @@ The numbers make sense once you read what the orchestrator *hypothesises* on the
 
 This is the cleanest ablation. On successful full-LOKA trials the first failure turn is almost always the same diagnosis:
 
-> *“The right_knee motor deficit is −2.06 Nm, exceeding the 0.8 Nm threshold, while the effort bias and stance slip are below their thresholds. Queue a gear search for right_knee.”*
+> *“The right_knee motor deficit is −2.06 Nm, exceeding the 0.75 Nm threshold, while the effort bias and stance slip are below their thresholds. Queue a gear search for right_knee.”*
 
 First search: `gear/right_knee` on **8/10** trials; **8/10** successes. The model is not inventing a clever plan—it is reading a labelled motor-deficit line that only exists because the residual detector computed it and the compressor surfaced it.
 
@@ -1158,20 +1162,87 @@ For paper drafting: lead with weak-knee and shoulder-mass (and stand-push raw co
 
 ---
 
-## 13. Notes for Drafting the Paper
+## 13. Results: Flat Locomotion, Model Ladder, and Vision
+
+This section reports the assembled December 2 master pack (`results/g1_master/pace_20261202_master`; `12_02_summary.csv`). Flat cells are the November 12 run; vision cells are the post–WBTO / photoreal refreshes listed in that pack’s `MANIFEST.md`. Every cell is **10 trials**. Ablations of the detector and compressor are Section 12 (same flat source).
+
+### 13.1 Experiment 1 — walking under perturbation
+
+**Table 9. `goto_goal` successes out of 10** (shared seeds 0–9). Mean simulated time to goal (s) over successes is in parentheses where useful for the model-based baselines.
+
+| Perturbation | `loka` | low-level | Unitree RL | `gpt-6.1-sol` | Haiku 5.5 | Sonnet 5.5 |
+|---|---:|---:|---:|---:|---:|---:|
+| Nominal | 10 (22.7) | 10 (18.8) | 10 | 10 | 10 | 10 |
+| Torso mass (+10 kg) | 10 (30.2) | 10 (15.7) | 10 | 10 | 10 | 10 |
+| Shoulder mass (+7 kg) | 10 (33.3) | 0 | 1 | 10 | 10 | 9 |
+| Weak right knee (×0.75) | 8 (39.1) | 5 (21.2) | 10 | 7 | 7 | 7 |
+| Low friction (μ=0.4) | 3 (33.9) | 0 | 10 | 2 | 0 | 1 |
+| Lateral shove | 10 (22.7) | 10 (18.8) | 10 | 10 | 10 | 10 |
+
+Full LOKA (`gpt-6-luna`) matches or beats the frozen low-level controller wherever the model must change (shoulder mass, weak knee, friction). Unitree RL wins the two cells its domain randomisation covers (friction, weak knee) and collapses on the asymmetric shoulder payload (1/10). Among API models on the same LOKA stack, `gpt-6.1-sol` and Claude Sonnet track luna closely; Haiku loses the low-friction cell entirely and is slightly weaker on the weak knee.
+
+### 13.2 Experiment 2 — stand-push with shoulder payload
+
+**Table 10. Max survived lateral push force (N), mean over 10 trials** (shoulder mass at $t=2$ s, then unbounded push search).
+
+| Baseline | Mean | Min–max |
+|---|---:|---:|
+| `loka` (`gpt-6-luna`) | 389.2 | 379–395 |
+| `loka_gpt61_sol` | 389.3 | 379–395 |
+| `loka_claude_sonnet` | 389.3 | 379–395 |
+| `loka_cost_detector` | 380.7 | 350–396 |
+| `loka_raw_and_cost` | 354.1 | 335–378 |
+| low-level | 333.7 | 324–342 |
+| `loka_claude_haiku` | 301.3 | 71–388 |
+| `loka_raw_telemetry` | 263.0 | 148–387 |
+| Unitree RL | 234.9 | 175–255 |
+
+Full LOKA and the stronger text models sit in a tight band near 389 N. The frozen low-level controller is ~55 N lower. Raw telemetry and Haiku show seed-wise collapses; Unitree RL is lowest. Ablation commentary for the cost / raw rows is Section 12.3.
+
+### 13.3 Experiments 3–4 — vision terrain and photoreal navigation
+
+**Table 11. Vision successes out of 10** under `terrain_stack: auto` and photoreal navigation. Luna cells: curb + nav from `pace_20261123_203950`; stairs + gap from `pace_20261201_225758` (after conda-forge Pinocchio / Crocoddyl on the workers). Sol cells: full suite `pace_20261201_230805`, recorded as baseline `loka_vision_gpt62_sol`.
+
+| Task | `loka_vision` (`gpt-6-luna`) | `loka_vision_gpt62_sol` (`gpt-6.2-sol`) |
+|---|---:|---:|
+| Curb (0.10 m) | 6/10 | 10/10 |
+| Stairs (4 × 0.07 m) | 0/10 | 10/10 |
+| Platform gap (0.10 m) | 5/10 | 10/10 |
+| Nav object goal (photoreal) | 4/10 | 9/10 |
+| Nav route (photoreal) | 6/10 | 9/10 |
+
+Mean time to goal on successes: luna curb 14.8 s, gap 16.3 s, nav object 45.9 s, nav route 49.8 s; sol curb 14.9 s, stairs 16.5 s, gap 16.4 s, nav object 50.8 s, nav route 53.6 s. On `nav_route`, route-followed among successes is **5/6** (luna) and **9/9** (sol).
+
+**Reading the vision table.** Oracle WBTO gates remain 10/10 on curb / stairs / gap with plant belief (`results/wbto_gate/`). The VLM-in-the-loop luna stairs cell is still a failure mode: that Dec 1 stairs refresh ran with multi-riser classical+refine behaviour and never produced a successful ascent (0/10, all falls). Luna gap reaches **5/10** once real Pinocchio/Crocoddyl are on the workers (Nov 23 was 0/10 with the wrong `pinocchio` wheel and no WBTO engage). `gpt-6.2-sol` clears terrain **10/10** and nearly clears photoreal nav (**9/10**), which is the ceiling claim for the current auto stack when the VLM geometry is good enough to engage WBTO cleanly. Do not average luna and sol into one “vision” number; they are different API models on the same harness.
+
+### 13.4 Pack layout
+
+| Artifact | Path |
+|---|---|
+| Assembled run directory | `results/g1_master/pace_20261202_master/` |
+| Summary CSV | `results/g1_master/12_02_summary.csv` |
+| Provenance / MANIFEST | `pace_20261202_master/MANIFEST.md`, `provenance.json` |
+| Slim metadata zip (summaries + every `done.json`) | `results/g1_master/12_02_master_meta.zip` |
+| Flat source zip | `results/g1_master/master_run_11_12.zip` |
+| Ablation extract (unchanged) | `results/g1_ablations/g1_master_ablations_pace_20261112/` |
+
+---
+
+## 14. Notes for Drafting the Paper
 
 These points are for the authors and should not appear in the paper.
 
-1. **The current paper draft describes an earlier design.** The methodology section in `paper/sections/03_method.tex` defines an effort deviation integral as the squared difference between actual and nominal control inputs, a mission error-tracking section, a plateau/intervention-cap gate that accepts residuals, and semantic tags such as "saturated-seized". None of these exist in the implementation. The detector is the inverse-dynamics residual of Section 5; the plateau gate and the error-tracking section have been removed; belief values come from the search of Section 9. The MPC cost in the draft also omits the constraints and the condensed form.
+1. **Paper draft vs this document.** `paper/sections/03_method.tex` now follows the residual detector, typed scratchpad and belief search of Sections 5–9 (the older effort-integral / plateau / `Error_Tracking` design is gone from both code and TeX). Remaining TeX oversimplifications to watch: it can still read as if `auto` hands *any* terrain volume to WBTO (implementation: curb stays classical; stairs/gap only via `terrain_wants_wbto`), and it may describe stance slip as max sole-point speed (implementation: mean translation of a fully planted foot; Section 5.4). Keep the paper's architecture figure rates aligned with the table in Section 2.3.
 2. **Bibliography corrections.** SayTap is by Tang et al., not Ji et al. Sleiman et al. appeared in IEEE Robotics and Automation Letters, not Transactions on Robotics. Galliker et al.'s Humanoids 2022 title is "Planar bipedal locomotion with nonlinear model predictive control." Several entries in `paper/sections/references.tex` are placeholders ("Anonymous et al.") and need real author lists before submission.
 3. **Hardware path.** All detector inputs exist on hardware (Section 5.7), but no estimator is in the loop yet: the simulation uses ground-truth state. The paper should say so plainly.
-4. **Numbers to re-check before submission.** Thresholds and bands above are the late-2026 defaults. If they change, Sections 4.8, 5.5 and 9.3 need updating. Terrain claims should cite `terrain_stack` (`classical` vs `auto`/`wbto`) and whether belief was oracle or VLM-declared.
+4. **Numbers to re-check before submission.** Thresholds and bands above are the early-December-2026 defaults in `loka/config/loka.yaml` (`stand/walk_threshold_nm: 6.0`, `motor_threshold_nm: 0.75`, `slip_threshold_mps: 0.15`). If they change, Sections 4.8, 5.5 and 9.3 need updating. Terrain claims should cite `terrain_stack` (`classical` vs `auto`/`wbto`), whether belief was oracle or VLM-declared, and whether WBTO actually engaged or fell back to classical.
 5. **Comparability caveats in Experiment 1.** The reinforcement-learning baseline walks at no less than 0.25 m/s (suite option; earlier notes said 0.30) while the model-based baselines walk at 0.15 m/s, so its time to goal is not comparable; report time to goal only among model-based baselines, or hatch the RL time panels as the plots already do. Path efficiency is measured to the goal *boundary* (Section 11.1); keep that wording in the paper.
-6. **Latency protocol.** The November 12 master and the final configs use `fixed_sim` 4.0 s per orchestrator call. Prefer that over wall-clock-coupled latency for the paper tables.
-7. **Language model name.** Name the exact API model IDs (`gpt-6-luna`, `gpt-6.1-sol`, `claude-haiku-5-5`, `claude-sonnet-5-5`), temperature / decoding, and that vision turns attach a rendered ego frame (`detail: high`).
-8. **Do not silently mix classical and WBTO terrain tables.** November 12 vision results are classical (no gap); oracle WBTO gates are 10/10 but are not VLM-in-the-loop. A final vision re-run under `terrain_stack: auto` (stairs/gap→WBTO, curb→classical) is required before claiming those cells; confirm worker logs show WBTO engage (not the crocoddyl-missing fallback).
+6. **Latency protocol.** The December 2 assembled pack (and its Nov 12 / vision sources) uses `fixed_sim` 4.0 s per orchestrator call. Prefer that over wall-clock-coupled latency for the paper tables.
+7. **Language model name.** Name the exact API model IDs (`gpt-6-luna`, `gpt-6.1-sol`, `gpt-6.2-sol`, `claude-haiku-5-5`, `claude-sonnet-5-5`), temperature / decoding, and that vision turns attach a rendered ego frame (`detail: high`).
+8. **Vision tables are VLM-in-the-loop under `auto`, not oracle WBTO.** Cite `12_02_summary.csv` / Section 13.3 and `pace_20261202_master/MANIFEST.md` for which cells are classical+refine vs WBTO-engaged. Oracle gates (`wbto_gate`) stay in the methodology as a ceiling, not as Experiment 3 numbers. Luna stairs 0/10 is a real failure mode to discuss (belief / stack path), not to silently replace with sol.
 9. **Photoreal navigation** changes appearance and ego intrinsics (90°/10°), not task geometry. Disclose G1 head height vs VLN-CE's 1.25 m agent if comparing to VLN literature.
 10. **WBTO Pinocchio twin** does not yet ingest LOKA mass/CoM/gear belief edits; only terrain volumes drive the whole-body plan. Do not claim payload adaptation while WBTO is engaged unless that sync lands.
+11. **Stale sibling docs.** `docs/orchestrator.md` still describes deleted modules (`policy.py`, `plateau.py`, `error_*.py`) and the removed plateau / `Error_Tracking` path. Treat it as historical; this file is the methodology source of truth.
 
 ---
 

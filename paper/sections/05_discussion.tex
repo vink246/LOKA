@@ -1,25 +1,14 @@
 \section{Discussion and Limitations}
 \label{sec:discussion}
 
-\paragraph{What LOKA is---and is not.}
-LOKA is an online immune / adaptation layer over a certified locomotion plant.
-It is not a VLA, not unsupervised skill discovery, and not a claim that language models outperform hierarchical MPC on recoverable push impulse.
-Its comparative advantage is mission continuity under discrete change and operator language, with auditable typed mutations.
+\paragraph{Simulation and estimation}
+All trials use MuJoCo ground-truth state.
+Detector inputs (joint torque, contacts, kinematics) exist on a torque-controlled G1, but hardware still needs an onboard estimator and friction/thermal modeling; physical G1 validation is future work.
 
-\paragraph{Interpretability.}
-Hypotheses and analyses in the scratchpad provide a human-readable audit trail of recovery strategies, complementing numeric weight and model edits.
+\paragraph{Complementary vs.\ RL}
+Unitree RL~\cite{UnitreeRL} walks faster (${\ge}0.25\,\mathrm{m/s}$) and wins friction/weak-knee cells inside its training envelope; LOKA wins asymmetric mass, stand-push under payload, and language-directed repair without retraining.
+Time-to-goal is therefore compared only among model-based rows.
 
-\paragraph{Latency and rate.}
-LLM calls are orders of magnitude slower than MPC.
-LOKA is therefore a supervisory layer for sparse events; asynchronous dual-rate execution---and classical reflexes for the catch window---are essential for stability during inference.
-
-\paragraph{Safety and validity.}
-Structured parsing, MJCF name resolution, hard allowlists, and affordance clamping reduce free-form action risk, but incorrect mutations can still destabilize the plant.
-Harder verification, sandboxing, and human approval remain important for hardware deployment.
-Belief gear alone does not retarget SRBD force plans; amputation recovery requires WBC authority edits and/or reflexes.
-
-\paragraph{Limitations.}
-Results depend on prompt quality and the chosen LLM; hallucinations of invalid names can still occur.
-The mutation vocabulary is intentionally small.
-Phase~A standing often shows limited \emph{fall-rate} gains because the plant already rejects many continuous disturbances; walking, limp-after-reflex, and adaptation memory are the regimes where we expect clearer LOKA$>$plant-only curves.
-Some related citations remain placeholders pending bibliographic cleanup.
+\paragraph{Vision and WBTO}
+Stairs ($0/10$ luna vs.\ $10/10$ sol) highlight VLM metric geometry as the gate.
+Our Crocoddyl/Pinocchio WBTO twin~\cite{MastalliCrocoddyl,CarpentierPinocchio} consumes terrain volumes but not yet mass/CoM/gear belief edits, so payload claims are restricted to flat DCM--MPC--WBC locomotion.

@@ -89,6 +89,18 @@ def main() -> int:
     parser.add_argument("--vision", action="store_true", help="original run had --vision / --ego-view")
     parser.add_argument("--until", type=float, default=None, help="sim time to stop [s]; default last apply + 6 s")
     parser.add_argument("--out", default=None, help="mp4 path; default recordings/replay_<stamp>.mp4")
+    parser.add_argument(
+        "--wall-alpha",
+        type=float,
+        default=None,
+        help="third-person wall/ceiling alpha (0 hides; default semi-transparent)",
+    )
+    parser.add_argument(
+        "--light-scale",
+        type=float,
+        default=None,
+        help="multiply scene lights (<1 dims; advisor nav clips use 0.42)",
+    )
     parser.add_argument("--check-only", action="store_true", help="compare against the log, no video")
     args = parser.parse_args()
 
@@ -158,7 +170,13 @@ def main() -> int:
     out = Path(args.out) if args.out else (
         Path(record_cfg.get("directory", "recordings")) / f"replay_{datetime.now():%Y%m%d_%H%M%S}.mp4"
     )
-    recorder = SessionRecorder(sim, out, OverviewCamera.from_config(record_cfg))
+    recorder = SessionRecorder(
+        sim,
+        out,
+        OverviewCamera.from_config(record_cfg),
+        wall_alpha=args.wall_alpha,
+        light_scale=args.light_scale,
+    )
     checks = list(checks)
     worst = 0.0
     try:

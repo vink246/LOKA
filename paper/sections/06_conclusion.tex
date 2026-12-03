@@ -1,6 +1,7 @@
 \section{Conclusion}
 \label{sec:conclusion}
 
-LOKA couples an LLM semantic orchestrator with a certified humanoid locomotion plant to adapt costs, gait policy, task goals, mission criteria, and internal-model belief under faults and operator intent---without placing language models in the millisecond catch path.
-By compressing telemetry, isolating inference on a slow thread, gating unproductive retuning, and requiring multi-turn hypothesis revision through a typed YAML interface, LOKA aims to make adaptive locomotion both interpretable and operator-addressable, and theoretically more robust than code-as-policy solutions for underactuated bipeds.
-Future work includes classical reflex catalogs with immune memory promotion, multi-embodiment adapters, stronger verification of proposed mutations, closed-loop hardware trials, and richer dynamics-parameter identification within the same orchestration loop.
+We presented \textbf{LOKA}, a neuro-symbolic dual-rate architecture that enables zero-shot physical adaptation and semantic task execution on an underactuated humanoid without placing foundation-model inference inside the real-time balance loop.
+By coupling a $50$--$500\,\mathrm{Hz}$ DCM--MPC--WBC plant with an inverse-dynamics residual monitor, a ranked telemetry compressor, a clamped YAML scratchpad, and a deterministic Bentley--Yao belief search, LOKA identifies unmodeled payloads and actuator degradation online while maintaining continuous balance.
+Across $730$ simulated Unitree~G1 trials, LOKA recovers asymmetric shoulder loads and lateral push disturbances that destabilize both a frozen model-based stack and an open domain-randomized RL policy, while vision-in-the-loop experiments confirm that the same asynchronous contract extends to stair, curb, gap, and photorealistic navigation when paired with accurate metric geometry.
+Future work will deploy the dual-rate loop onto physical Unitree~G1 hardware with onboard state estimation and propagate online inertial belief updates into the whole-body trajectory optimizer.
